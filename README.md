@@ -8,7 +8,9 @@
 
 ## 1. 它是什么
 
-Ghost Proxifier 的核心思路：**不装 TUN/TAP 虚拟网卡、不写系统路由表、不用内核驱动**，只向用户选中的进程注入一个用户态 DLL，Hook Winsock / DNS API，把该进程（及其子进程）的 TCP、UDP、DNS 流量重定向到上游 HTTP / SOCKS5 / Shadowsocks 代理。
+Ghost Proxifier 的进程代理核心思路：**不装 TUN/TAP 虚拟网卡、不写系统路由表、不用内核驱动**，只向用户选中的进程注入一个用户态 DLL，Hook Winsock / DNS API，把该进程（及其子进程）的 TCP、UDP、DNS 流量重定向到上游 HTTP / SOCKS5 / Shadowsocks 代理。
+
+> 界面按 Apple 人机界面规范重做：无边框窗口 + 自绘标题栏（窗口控制贴合 Windows 11 的位置、尺寸与悬停反馈），材质分层、尺寸相关字距与克制动效。原「移动热点网关」已下架，`gppgw.exe`、WinDivert 依赖与相关界面/配置代码全部删除。
 
 复刻版实现了：
 
@@ -24,6 +26,7 @@ Ghost Proxifier 的核心思路：**不装 TUN/TAP 虚拟网卡、不写系统�
 - **Watchdog**：托管进程注入丢失时自动重注入，记录上游可用性变化
 - 子进程自动追踪、进程树注入、安全卸载（`GhostShutdown` + `FreeLibrary`）
 - Electron + 原生 HTML/CSS/JS 复刻界面：进程管理、DNS 安全、上游节点、流量统计、授权许可、设置、实时日志、拖拽接管、智能探测（含 WinStore 标签页）、CMD/PowerShell 终端
+- 自绘标题栏：无系统标题栏，最小化/最大化/关闭与拖拽、双击最大化遵循 Windows 习惯；侧栏可折叠并记忆状态
 - 上游 URL 健康检查、流量实时图表、每进程上下行/连接数、报表与排障包导出
 - 已运行程序提示：可选择“关闭进程并重启”“直接接管现有进程”或取消
 
@@ -36,6 +39,8 @@ Ghost Proxifier 的核心思路：**不装 TUN/TAP 虚拟网卡、不写系统�
 | ![](screenshots/dns.png) | ![](screenshots/upstream.png) |
 | **设置** | **授权许可** |
 | ![](screenshots/settings.png) | ![](screenshots/license.png) |
+
+界面设计规范与设计令牌见 [`docs/DESIGN.md`](docs/DESIGN.md)。
 
 已运行程序的处理提示（关闭进程并重启 / 直接接管现有进程 / 取消）：
 
@@ -68,6 +73,7 @@ WinStore / UWP 应用标签页与签名更新弹窗：
 │  ├─ ctl/                      gppctl.exe：注入/运行/UWP 激活/进程树/卸载/TCP 统计
 │  ├─ minhook/                  MinHook（BSD 2-Clause）
 │  └─ bin/                      编译产物（gpp_core_x64.dll、gppctl.exe）
+├─ docs/                        实现原理（IMPLEMENTATION.md）与界面设计规范（DESIGN.md）
 ├─ update/                      更新清单格式示例、签名密钥与说明
 ├─ tools/                       清单签名与测试清单生成工具
 ├─ test/                        本地回环测试工具（HTTP/SOCKS5/SS 服务器、假 DNS、UDP 回显、CDP 截图）
@@ -128,6 +134,8 @@ npm start
 
 `app/update-root.pub.pem` 是内置的更新根公钥。私钥、签名证书与签名工具在 `update/` 和 `tools/`；正式发布前请替换成你自己的密钥对并妥善保护私钥。
 
+打包便携版时，把 `gppctl.exe` 与 `gpp_core_x64.dll` 复制到 `resources/native` 即可；原生构建只剩注入核心与 `gppctl` 两个目标，不再需要额外驱动。
+
 ## 5. 原版实现原理（分析结论）
 
 完整代码级分析见 [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md)，这里给结论：
@@ -139,7 +147,7 @@ npm start
 5. **DNS 防泄漏**：`getaddrinfo` 等 Hook 不调用系统 DNS，而是经上游代理打开到 `DNS_IP:53` 的 TCP 隧道，发送/解析 DNS 报文；另有本地 UDP DNS 网关把应用的 UDP 53 重定向到 127.0.0.1 随机端口，再转成 TCP-over-proxy；共享内存缓存跨进程复用结果。
 6. **DoH / QUIC**：已知 DoH 服务器 IP 的 443 连接直接返回 `WSAECONNREFUSED`；UDP 443 返回 `WSAENETUNREACH` 并关闭 socket，迫使浏览器回退 TCP。
 7. **统计/日志**：注入的每个进程通过 UDP 每 2 秒向 UI 的 45002 端口上报 PID/PPID/上下行/连接数/延迟/节点；日志走 45001。UI 用 PID 聚合进程树。
-8. **Pro 版 GUI**：Electron 风格深色界面 + 原生 DLL/服务；进程卡、拖拽、智能探测、上游节点健康检查（URL Test）、DNS 拦截表、流量图、诊断、托盘、自动更新（签名清单）。复刻版已实现主要界面与能力，并补齐了 UDP、Shadowsocks、UWP、签名更新与 Watchdog。
+8. **Pro 版 GUI**：Electron 风格深色界面 + 原生 DLL/服务；进程卡、拖拽、智能探测、上游节点健康检查（URL Test）、DNS 拦截表、流量图、诊断、托盘、自动更新（签名清单）。复刻版已实现主要界面与能力，并补齐了 UDP、Shadowsocks、UWP、签名更新与 Watchdog；界面按 Apple 设计语言重做（自绘标题栏、材质分层、弹簧过渡与减少动态支持）。
 9. **完整 UDP**：每个目标分配一个 127.0.0.1 本地 UDP 端点；应用对本地端点做普通（含 overlapped）读写，后台线程负责 SOCKS5 UDP ASSOCIATE / Shadowsocks UDP AEAD 的封装与解封装。这样不会改动应用缓冲区，也不依赖 IOCP 完成路径。
 10. **Shadowsocks**：经典 AEAD 协议（aes-128-gcm / aes-256-gcm / chacha20-ietf-poly1305）；TCP 用 `salt + 长度/载荷分块加密`，UDP 每个数据报随机 salt 后整包 AEAD。密钥派生为 EVP_BytesToKey(MD5) + HKDF-SHA1("ss-subkey")。
 11. **UWP**：`IApplicationActivationManager::ActivateApplication` 激活并取得 PID；DLL 复制到 AppContainer 可读目录并授予 `ALL APPLICATION PACKAGES` 读取权限，再通过 `inject --dll` 注入。

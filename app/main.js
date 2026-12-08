@@ -13,6 +13,7 @@ const https = require('https');
 const os = require('os');
 const { execFile, spawn } = require('child_process');
 const { promisify } = require('util');
+const subscriptionParser = require('./subscription');
 
 const execFileAsync = promisify(execFile);
 
@@ -31,8 +32,10 @@ const UPDATE_ROOT_PUB = (() => {
   catch { return ''; }
 })();
 
-const LOG_PORT = 45001;
-const STATS_PORT = 45002;
+// 日志 / 统计 UDP 端口。可用环境变量覆盖，便于同机多实例或自动化测试；
+// 端口被占用时只禁用接收而不让主进程崩溃（见 startUdpListeners）。
+const LOG_PORT = Number(process.env.GPP_LOG_PORT) || 45001;
+const STATS_PORT = Number(process.env.GPP_STATS_PORT) || 45002;
 
 const ACCENTS = ['#a78bfa', '#38bdf8', '#34d399', '#f472b6', '#fbbf24', '#22d3ee', '#fb7185'];
 
@@ -40,6 +43,7 @@ let win = null;
 let tray = null;
 let quitting = false;
 let uwpNativeDir = null;
+let mihomoController = null;
 
 // ---------------------------------------------------------------------------
 // Config
@@ -50,13 +54,25 @@ function defaultConfig() {
     version: 1,
     language: 'zh',
     upstreams: [
-      { id: 'nekobox', name: 'NekoBox', type: 'http', host: '127.0.0.1', port: 2080, username: '', password: '' },
-      { id: 'clash-verge', name: 'Clash Verge Rev', type: 'http', host: '127.0.0.1', port: 7897, username: '', password: '' },
-      { id: 'v2rayn', name: 'v2rayN', type: 'http', host: '127.0.0.1', port: 10807, username: '', password: '' },
-      { id: 'cfw', name: 'Clash for Windows', type: 'http', host: '127.0.0.1', port: 7890, username: '', password: '' },
+      { id: 'nekobox', name: 'NekoBox', type: 'http', host: '127.0.0.1', port: 2080, username: '', password: '', source: 'manual' },
+      { id: 'clash-verge', name: 'Clash Verge Rev', type: 'http', host: '127.0.0.1', port: 7897, username: '', password: '', source: 'manual' },
+      { id: 'v2rayn', name: 'v2rayN', type: 'http', host: '127.0.0.1', port: 10807, username: '', password: '', source: 'manual' },
+      { id: 'cfw', name: 'Clash for Windows', type: 'http', host: '127.0.0.1', port: 7890, username: '', password: '', source: 'manual' },
     ],
     activeUpstreamId: 'nekobox',
-    dns: { server: '8.8.8.8', port: 53, mode: 'proxy', dohBlock: true, quicBlock: true },
+    // 节点订阅：Clash（YAML）与 V2Ray（分享链接列表）两种格式
+    subscriptions: [],
+    // 捆绑的 mihomo 内核：把订阅节点转换为本机 SOCKS5 出口
+    core: {
+      path: '',
+      autoRestart: true,
+      autoUpdate: true,
+      intervalHours: 6,
+      ports: { main: 0, control: 0 },
+      secret: '',
+      nodes: [],
+    },
+    dns: { server: '8.8.8.8', port: 53, mode: 'proxy', dohBlock: true, quicBlock: true, leakGuard: true },
     general: { closeToTray: true, autoTrackChildren: true, udpProxy: true, watchdog: true, language: 'zh', autoCheckUpdates: true, updateUrl: '', updateSku: 'personal', revokedCerts: [] },
   };
 }
@@ -81,6 +97,20 @@ function loadConfig() {
     const d = defaultConfig();
     mergeConfig(d, raw);
     if (!Array.isArray(d.upstreams) || d.upstreams.length === 0) d.upstreams = defaultConfig().upstreams;
+    if (!Array.isArray(d.subscriptions)) d.subscriptions = [];
+    if (!d.core || typeof d.core !== 'object') d.core = defaultConfig().core;
+    if (!Array.isArray(d.core.nodes)) d.core.nodes = [];
+    if (!d.core.ports || typeof d.core.ports !== 'object') d.core.ports = { main: 0, control: 0 };
+    // 1.4.0 起移动热点功能已移除：清掉旧配置里遗留的 hotspot 段与端口
+    delete d.hotspot;
+    delete d.core.ports.hotspot;
+    for (const u of d.upstreams) if (!u.source) u.source = 'manual';
+    for (const s of d.subscriptions) {
+      if (!s || typeof s !== 'object') continue;
+      if (!Array.isArray(s.nodes)) s.nodes = [];
+      s.kind = s.kind === 'clash' || s.kind === 'v2ray' ? s.kind : 'auto';
+      if (!s.id) s.id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    }
     if (!d.upstreams.find((u) => u.id === d.activeUpstreamId)) d.activeUpstreamId = d.upstreams[0].id;
     cfg = d;
   } catch {
@@ -91,7 +121,13 @@ function loadConfig() {
 function saveConfig() {
   try {
     fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+    // 内核节点表由订阅重建（启动时会 syncSubscriptionNodes），不必重复落盘
+    const out = { ...cfg };
+    if (out.core) {
+      const { nodes, ...core } = out.core;
+      out.core = core;
+    }
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(out, null, 2), 'utf8');
   } catch (e) {
     console.error('saveConfig failed', e);
   }
@@ -112,22 +148,41 @@ async function resolveHost(host) {
   }
 }
 
+// 严格防泄漏：订阅节点由本机内核转发。内核未就绪时把原生引擎的出口指向
+// 127.0.0.1:1（无监听），让被托管进程的连接立即失败，而不是落回旧节点或真实网络。
+const LEAK_BLOCK_PORT = 1;
+
+// 把上游节点解析成原生引擎能直连的出口。订阅节点统一走本机 mihomo 的 mixed 端口，
+// 由内核完成 vmess / vless / trojan / ss 等协议转换。
+async function routeUpstream(up, scope = 'main') {
+  if (up && up.source === 'subscription') {
+    const strict = (cfg.dns || {}).leakGuard !== false;
+    const running = !!(mihomoController && mihomoController.isRunning());
+    const port = running
+      ? mihomoController.getPort(scope)
+      : (strict ? LEAK_BLOCK_PORT : Number((cfg.core && cfg.core.ports && cfg.core.ports[scope]) || 0));
+    return { host: '127.0.0.1', port, type: 'socks5', user: '', pass: '', node: up.name || '订阅节点' };
+  }
+  if (!up) return { host: '127.0.0.1', port: 2080, type: 'http', user: '', pass: '', node: '未配置' };
+  return {
+    host: await resolveHost(up.host),
+    port: Number(up.port) || 0,
+    type: up.type === 'socks5' ? 'socks5' : (up.type === 'shadowsocks' ? 'shadowsocks' : 'http'),
+    user: up.type === 'shadowsocks' ? '' : (up.username || ''),
+    pass: up.password || '',
+    node: up.name || '上游节点',
+  };
+}
+
 async function buildIniContent() {
   const up = activeUpstream();
-  let host = '127.0.0.1';
-  let port = 2080;
-  let type = 'http';
-  let user = '';
-  let pass = '';
-  let node = '未配置';
-  if (up) {
-    host = await resolveHost(up.host);
-    port = Number(up.port) || 0;
-    type = up.type === 'socks5' ? 'socks5' : (up.type === 'shadowsocks' ? 'shadowsocks' : 'http');
-    user = up.type === 'shadowsocks' ? '' : (up.username || '');
-    pass = up.password || '';
-    node = up.name || '上游节点';
-  }
+  const route = await routeUpstream(up, 'main');
+  const host = route.host;
+  const port = route.port;
+  const type = route.type;
+  const user = route.user;
+  const pass = route.pass;
+  const node = route.node;
   const ssMethod = (up && up.method) || 'aes-256-gcm';
   return [
     `proxy=${host}`,
@@ -144,15 +199,16 @@ async function buildIniContent() {
     'sync=0',
     `doh_block=${cfg.dns.dohBlock ? 1 : 0}`,
     `quic_block=${cfg.dns.quicBlock ? 1 : 0}`,
+    `leak_guard=${(cfg.dns || {}).leakGuard === false ? 0 : 1}`,
     `udp_proxy=${up && (up.type === 'socks5' || up.type === 'shadowsocks') && cfg.general.udpProxy !== false ? 1 : 0}`,
     `log_port=${LOG_PORT}`,
   ].join('\n') + '\n';
 }
 
-function writeIniTo(dir, content) {
+function writeIniTo(dir, content, name = 'gpp_config.ini') {
   try {
     fs.mkdirSync(dir, { recursive: true });
-    const target = path.join(dir, 'gpp_config.ini');
+    const target = path.join(dir, name);
     const tmp = target + '.tmp';
     fs.writeFileSync(tmp, content, 'utf8');
     fs.renameSync(tmp, target);
@@ -385,6 +441,19 @@ function parseStatsLine(line) {
 }
 
 function startUdpListeners() {
+  // 同一端口可能已被另一个实例占用（例如同时开着旧版与新版）。
+  // dgram 的 EADDRINUSE 是异步 error 事件，必须挂监听，否则会变成
+  // 主进程未捕获异常并弹出 "A JavaScript error occurred" 对话框。
+  const guard = (sock, port, label) => {
+    sock.on('error', (e) => {
+      if (e && e.code === 'EADDRINUSE') {
+        console.error(`${label} UDP 端口 ${port} 已被占用（可能已有实例在运行），本实例的${label}接收已禁用`);
+      } else {
+        console.error(`${label} UDP 监听错误`, e && e.message);
+      }
+    });
+  };
+
   logSock = dgram.createSocket('udp4');
   logSock.on('message', (msg) => {
     const line = msg.toString('utf8');
@@ -394,12 +463,14 @@ function startUdpListeners() {
     }
     handleLogLine(line);
   });
+  guard(logSock, LOG_PORT, '日志');
   logSock.bind(LOG_PORT, '127.0.0.1');
 
   statsSock = dgram.createSocket('udp4');
   statsSock.on('message', (msg) => {
     parseStatsLine(msg.toString('utf8'));
   });
+  guard(statsSock, STATS_PORT, '统计');
   statsSock.bind(STATS_PORT, '127.0.0.1');
 }
 
@@ -851,8 +922,13 @@ function testShadowsocks(node, timeout = 7000) {
 }
 
 function testUpstream(node, timeout = 7000) {
+  if (!node) return Promise.resolve({ ok: false, error: '未配置上游', at: Date.now() });
+  if (node.source === 'subscription') {
+    if (!mihomoController) return Promise.resolve({ ok: false, error: '内核模块未加载', at: Date.now() });
+    // 订阅节点由内核测延迟，走 mihomo 的 URL Test
+    return mihomoController.testNode(node);
+  }
   return new Promise((resolve) => {
-    if (!node) return resolve({ ok: false, error: '未配置上游' });
     if (node.type === 'shadowsocks') return resolve(testShadowsocks(node, timeout));
     const start = Date.now();
     let settled = false;
@@ -924,12 +1000,313 @@ async function testActiveUpstream(silent = false) {
 }
 
 // ---------------------------------------------------------------------------
+// 节点订阅（Clash / V2Ray）与内置 mihomo 内核
+// ---------------------------------------------------------------------------
+
+const subPreviewCache = new Map();
+
+function coreLog(text) {
+  const entry = {
+    ts: Date.now(), pid: 0, tag: 'mihomo',
+    text: String(text || '').replace(/^\[mihomo\]\s*/, ''), rel: '',
+  };
+  logs.push(entry);
+  if (logs.length > 1200) logs = logs.slice(-900);
+  if (win && !win.isDestroyed()) win.webContents.send('log', entry);
+}
+
+function uniqueUpstreamName(base, used) {
+  let name = String(base || '节点').replace(/[\r\n\t]/g, ' ').trim().slice(0, 120) || '节点';
+  if (!used.has(name)) { used.add(name); return name; }
+  for (let i = 2; i < 10000; i++) {
+    const candidate = `${name} (${i})`;
+    if (!used.has(candidate)) { used.add(candidate); return candidate; }
+  }
+  const fallback = `${name} ${used.size}`;
+  used.add(fallback);
+  return fallback;
+}
+
+function subscriptionProtocolSummary(nodes) {
+  const map = {};
+  for (const n of nodes || []) map[n.protocol] = (map[n.protocol] || 0) + 1;
+  return map;
+}
+
+// 把订阅节点同步成 upstreams 里的镜像条目（保留已有 id，避免激活状态抖动）
+function syncSubscriptionNodes() {
+  if (!cfg.core) cfg.core = defaultConfig().core;
+  if (!Array.isArray(cfg.core.nodes)) cfg.core.nodes = [];
+  const manual = cfg.upstreams.filter((u) => u && u.source !== 'subscription');
+  const prev = new Map();
+  for (const u of cfg.upstreams) {
+    if (u && u.source === 'subscription') prev.set(`${u.subscriptionId}|${u.nodeKey}`, u);
+  }
+  const used = new Set(manual.map((u) => u.name));
+  const next = [];
+  let dropped = 0;
+  const MAX = 3000;
+  for (const sub of cfg.subscriptions || []) {
+    const nodes = Array.isArray(sub.nodes) ? sub.nodes : [];
+    sub.protocols = subscriptionProtocolSummary(nodes);
+    sub.nodeCount = nodes.length;
+    for (const node of nodes) {
+      if (next.length >= MAX) { dropped++; continue; }
+      const key = `${sub.id}|${node.key}`;
+      let item = prev.get(key);
+      if (item) prev.delete(key);
+      const name = uniqueUpstreamName(node.name, used);
+      if (!item) {
+        item = {
+          id: 'u' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
+          type: 'socks5',
+          host: '127.0.0.1',
+          port: 0,
+          username: '',
+          password: '',
+          method: '',
+        };
+      }
+      item.name = name;
+      item.mihomoName = name;
+      item.source = 'subscription';
+      item.subscriptionId = sub.id;
+      item.nodeKey = node.key;
+      item.protocol = node.protocol;
+      item.mihomo = node.mihomo;
+      item.link = node.link || '';
+      // 渲染层展示用的冗余字段（publicConfig 会剥掉 mihomo 大对象）
+      item.server = node.mihomo.server || '';
+      item.serverPort = Number(node.mihomo.port) || 0;
+      item.network = node.mihomo.network || '';
+      item.tls = !!node.mihomo.tls;
+      next.push(item);
+    }
+  }
+  const removed = prev.size;
+  cfg.upstreams = manual.concat(next);
+  cfg.core.nodes = next.map((u) => ({ mihomoName: u.mihomoName, mihomo: u.mihomo }));
+  if (!cfg.upstreams.find((u) => u.id === cfg.activeUpstreamId)) {
+    const fallback = cfg.upstreams[0] || null;
+    cfg.activeUpstreamId = fallback ? fallback.id : '';
+    if (fallback) coreLog(`当前节点已不存在，已切换到「${fallback.name}」`);
+  }
+  return { total: next.length, removed, dropped };
+}
+
+async function rebuildCoreAfterSubscriptionChange() {
+  if (!mihomoController) return { ok: false, message: '内核模块未加载' };
+  const hasSubNodes = cfg.upstreams.some((u) => u.source === 'subscription');
+  if (!hasSubNodes) {
+    await mihomoController.stop({ quiet: true });
+    return { ok: true, running: false, nodes: 0 };
+  }
+  // 订阅变更后总是启动内核，让新节点立即可用；未安装内核时返回明确错误
+  return mihomoController.rebuild({ start: true });
+}
+
+async function ensureCoreStarted() {
+  if (!mihomoController) return { ok: false, message: '内核模块未加载' };
+  if (!cfg.upstreams.some((u) => u.source === 'subscription')) return { ok: true, skipped: true };
+  const r = await mihomoController.start();
+  if (r && r.ok) await writeIni();
+  return r;
+}
+
+function subCacheKey(req) {
+  const material = req.input === 'text' ? String(req.text || '') : String(req.url || '');
+  return `${req.input || 'url'}|${crypto.createHash('sha1').update(material).digest('hex')}|${req.kind || 'auto'}`;
+}
+
+async function fetchSubscriptionText(req) {
+  const input = (req && req.input) || 'url';
+  if (input === 'text') {
+    const text = String(req.text || '');
+    if (!text.trim()) throw new Error('订阅内容为空');
+    if (text.length > 32 * 1024 * 1024) throw new Error('订阅内容超过 32MB');
+    return text;
+  }
+  if (input === 'url') {
+    const url = String(req.url || '').trim();
+    if (!/^https?:\/\//i.test(url)) throw new Error('订阅地址必须以 http:// 或 https:// 开头');
+    const buf = await fetchBuffer(url, 32 * 1024 * 1024, 0, {
+      'user-agent': 'clash-verge/v2.0.2',
+      accept: '*/*',
+    });
+    return buf.toString('utf8');
+  }
+  throw new Error('未知的订阅来源');
+}
+
+async function loadSubscription(req) {
+  const key = subCacheKey(req);
+  const hit = subPreviewCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit;
+  const text = await fetchSubscriptionText(req);
+  const parsed = subscriptionParser.parseSubscription(text, req.kind || 'auto');
+  const rec = { at: Date.now(), parsed };
+  subPreviewCache.set(key, rec);
+  while (subPreviewCache.size > 20) subPreviewCache.delete(subPreviewCache.keys().next().value);
+  return rec;
+}
+
+function subscriptionLabel(req) {
+  if (req.input === 'text') return '粘贴的订阅';
+  try { return new URL(String(req.url || '')).hostname || '节点订阅'; }
+  catch { return '节点订阅'; }
+}
+
+async function applySubscription(req, existingId = null) {
+  if (!req || typeof req !== 'object') throw new Error('参数无效');
+  const parsed = (await loadSubscription(req)).parsed;
+  if (!parsed.nodes.length) {
+    const reason = parsed.errors && parsed.errors[0] ? parsed.errors[0].reason : '未解析到节点';
+    throw new Error(`未解析到节点：${reason}`);
+  }
+  let sub = existingId ? cfg.subscriptions.find((s) => s.id === existingId) : null;
+  if (existingId && !sub) throw new Error('订阅不存在');
+  if (!sub) {
+    sub = {
+      id: 's' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
+      createdAt: Date.now(),
+    };
+    cfg.subscriptions.push(sub);
+  }
+  sub.name = String(req.name || sub.name || '').trim().slice(0, 80) || subscriptionLabel(req);
+  sub.kind = parsed.kind;
+  sub.input = req.input || 'url';
+  sub.url = String(req.url || '');
+  sub.autoUpdate = req.autoUpdate !== false;
+  sub.lastUpdate = Date.now();
+  sub.lastError = '';
+  sub.nodes = parsed.nodes;
+  sub.stats = parsed.stats;
+  sub.errors = (parsed.errors || []).slice(0, 20);
+  syncSubscriptionNodes();
+  saveConfig();
+  const rb = await rebuildCoreAfterSubscriptionChange();
+  await writeIni();
+  sendState(true);
+  return {
+    ok: true,
+    id: sub.id,
+    kind: parsed.kind,
+    nodeCount: parsed.nodes.length,
+    errors: (parsed.errors || []).slice(0, 6),
+    stats: parsed.stats,
+    core: rb,
+  };
+}
+
+async function refreshSubscription(id, opts = {}) {
+  const sub = cfg.subscriptions.find((s) => s.id === id);
+  if (!sub) return { ok: false, error: '订阅不存在' };
+  if (sub.input === 'text' || !sub.url) {
+    if (!sub.nodes || !sub.nodes.length) {
+      return { ok: false, error: '这条订阅是粘贴导入的，没有可自动刷新的地址，请重新导入' };
+    }
+    return { ok: true, skipped: true, nodeCount: sub.nodes.length };
+  }
+  try {
+    const buf = await fetchBuffer(sub.url, 32 * 1024 * 1024, 0, {
+      'user-agent': 'clash-verge/v2.0.2',
+      accept: '*/*',
+    });
+    const parsed = subscriptionParser.parseSubscription(buf.toString('utf8'), sub.kind || 'auto');
+    if (!parsed.nodes.length) {
+      throw new Error(parsed.errors && parsed.errors[0] ? parsed.errors[0].reason : '未解析到节点');
+    }
+    const beforeKeys = (sub.nodes || []).map((n) => n.key).join(',');
+    const afterKeys = parsed.nodes.map((n) => n.key).join(',');
+    const changed = beforeKeys !== afterKeys;
+    sub.nodes = parsed.nodes;
+    sub.lastUpdate = Date.now();
+    sub.lastError = '';
+    sub.stats = parsed.stats;
+    sub.errors = (parsed.errors || []).slice(0, 20);
+    syncSubscriptionNodes();
+    saveConfig();
+    // 节点集合没变化就不重启内核，避免定时刷新造成出口抖动
+    let rb;
+    if (changed) {
+      rb = await rebuildCoreAfterSubscriptionChange();
+      await writeIni();
+    } else if (mihomoController && mihomoController.isRunning()) {
+      rb = { ok: true, running: true, unchanged: true, nodes: parsed.nodes.length };
+    } else {
+      rb = { ok: true, running: false, nodes: parsed.nodes.length };
+    }
+    sendState(true);
+    if (!opts.silent) coreLog(`订阅「${sub.name}」已更新：${parsed.nodes.length} 个节点`);
+    return { ok: true, nodeCount: parsed.nodes.length, errors: (parsed.errors || []).slice(0, 6), core: rb };
+  } catch (e) {
+    sub.lastError = e.message;
+    saveConfig();
+    sendState(true);
+    if (!opts.silent) coreLog(`订阅「${sub.name}」更新失败：${e.message}`);
+    return { ok: false, error: e.message };
+  }
+}
+
+async function refreshSubscriptionsIfDue(initial = false) {
+  if (!cfg.subscriptions || !cfg.subscriptions.length) return { checked: 0, updated: 0 };
+  if (cfg.core && cfg.core.autoUpdate === false) return { checked: 0, updated: 0 };
+  const hours = Number(cfg.core && cfg.core.intervalHours) || 6;
+  let updated = 0;
+  let checked = 0;
+  for (const sub of cfg.subscriptions) {
+    if (sub.autoUpdate === false) continue;
+    checked++;
+    const age = Date.now() - Number(sub.lastUpdate || 0);
+    if (!initial && age < hours * 3600 * 1000) continue;
+    const r = await refreshSubscription(sub.id, { silent: true });
+    if (r.ok) updated++;
+  }
+  if (updated) {
+    coreLog(`已自动更新 ${updated} 条订阅`);
+    sendState(true);
+  }
+  return { checked, updated };
+}
+
+async function removeSubscription(id) {
+  const idx = cfg.subscriptions.findIndex((s) => s.id === id);
+  if (idx < 0) return { ok: false, error: '订阅不存在' };
+  cfg.subscriptions.splice(idx, 1);
+  syncSubscriptionNodes();
+  if (!cfg.upstreams.length) cfg.upstreams = defaultConfig().upstreams;
+  if (!cfg.upstreams.find((u) => u.id === cfg.activeUpstreamId)) {
+    cfg.activeUpstreamId = cfg.upstreams[0].id;
+  }
+  saveConfig();
+  const rb = await rebuildCoreAfterSubscriptionChange();
+  await writeIni();
+  sendState(true);
+  return { ok: true, core: rb };
+}
+
+// ---------------------------------------------------------------------------
 // State / IPC helpers
 // ---------------------------------------------------------------------------
 
 function publicConfig() {
   const { managed, ...rest } = cfg;
-  return rest;
+  const core = rest.core ? { ...rest.core } : null;
+  if (core) {
+    // 内核节点表与 API secret 不发给渲染层
+    delete core.nodes;
+    delete core.secret;
+  }
+  const upstreams = (rest.upstreams || []).map((u) => {
+    if (!u || u.source !== 'subscription') return u;
+    const { mihomo, ...lite } = u;
+    return lite;
+  });
+  const subscriptions = (rest.subscriptions || []).map((s) => {
+    const { nodes, ...lite } = s;
+    return lite;
+  });
+  return { ...rest, core, upstreams, subscriptions };
 }
 
 let lastManagedSignature = '';
@@ -1034,6 +1411,7 @@ function buildState(extra = {}) {
       nativeReady: fs.existsSync(CTL) && fs.existsSync(DLL_PATH),
       activeNode: activeUpstream(),
     },
+    core: mihomoController ? mihomoController.getStatus() : null,
     now: Date.now(),
     ...extra,
   };
@@ -1085,7 +1463,7 @@ function semverGt(a, b) {
   return false;
 }
 
-async function fetchBuffer(url, limit = 64 * 1024 * 1024, redirects = 0) {
+async function fetchBuffer(url, limit = 64 * 1024 * 1024, redirects = 0, headers = null) {
   if (!url) throw new Error('空的更新地址');
   let localPath = null;
   if (url.startsWith('file://')) {
@@ -1100,12 +1478,12 @@ async function fetchBuffer(url, limit = 64 * 1024 * 1024, redirects = 0) {
     const mod = url.startsWith('https:') ? https : http;
     const req = mod.get(url, {
       timeout: 20000,
-      headers: { 'user-agent': 'GhostProxifier-Replica-Updater' },
+      headers: Object.assign({ 'user-agent': 'GhostProxifier-Replica-Updater' }, headers || {}),
     }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
         res.resume();
         const next = new URL(res.headers.location, url).toString();
-        fetchBuffer(next, limit, redirects + 1).then(resolve, reject);
+        fetchBuffer(next, limit, redirects + 1, headers).then(resolve, reject);
         return;
       }
       if (res.statusCode !== 200) {
@@ -1625,8 +2003,53 @@ function registerIpc() {
     saveConfig();
     await writeIni();
     sendState(true);
-    toast('设置已保存', 'success');
     return { ok: true, config: cfg };
+  });
+
+  // --- 自绘标题栏的窗口控制 ---------------------------------------------------
+  const aliveWin = () => (win && !win.isDestroyed() ? win : null);
+
+  ipcMain.handle('window-minimize', () => {
+    const w = aliveWin();
+    if (w) w.minimize();
+    return { ok: true };
+  });
+
+  ipcMain.handle('window-toggle-maximize', () => {
+    const w = aliveWin();
+    if (!w) return { ok: false };
+    if (w.isFullScreen()) w.setFullScreen(false);
+    else if (w.isMaximized()) w.unmaximize();
+    else w.maximize();
+    return { ok: true, maximized: w.isMaximized() };
+  });
+
+  ipcMain.handle('window-close', () => {
+    const w = aliveWin();
+    if (w) w.close();
+    return { ok: true };
+  });
+
+  ipcMain.handle('window-state-get', () => {
+    const w = aliveWin();
+    if (!w) return { ok: false, maximized: false, fullscreen: false };
+    return { ok: true, maximized: w.isMaximized(), fullscreen: w.isFullScreen() };
+  });
+
+  // 标题栏右键：原生窗口菜单，位置跟随光标（与系统窗口一致）
+  ipcMain.handle('window-menu', () => {
+    const w = aliveWin();
+    if (!w) return { ok: false };
+    const maximized = w.isMaximized();
+    const menu = Menu.buildFromTemplate([
+      { label: '还原', enabled: maximized, click: () => w.unmaximize() },
+      { label: '最小化', click: () => w.minimize() },
+      { label: '最大化', enabled: !maximized, click: () => w.maximize() },
+      { type: 'separator' },
+      { label: '关闭', click: () => w.close() },
+    ]);
+    menu.popup({ window: w });
+    return { ok: true };
   });
 
   ipcMain.handle('language-set', async (e, lang) => {
@@ -1647,6 +2070,7 @@ function registerIpc() {
       username: String(node.username || ''),
       password: String(node.password || ''),
       method: String(node.method || 'aes-256-gcm'),
+      source: 'manual',
     };
     cfg.upstreams.push(item);
     if (node.activate) cfg.activeUpstreamId = id;
@@ -1667,6 +2091,9 @@ function registerIpc() {
   ipcMain.handle('upstream-update', async (e, id, patch) => {
     const node = cfg.upstreams.find((u) => u.id === id);
     if (!node) return { ok: false, error: '节点不存在' };
+    if (node.source === 'subscription') {
+      return { ok: false, error: '订阅节点由订阅管理，请到「节点订阅」中更新或删除' };
+    }
     Object.assign(node, {
       name: String(patch.name ?? node.name).trim() || node.name,
       type: ['socks5', 'shadowsocks'].includes(patch.type) ? patch.type : (patch.type === 'http' ? 'http' : node.type),
@@ -1686,6 +2113,9 @@ function registerIpc() {
   ipcMain.handle('upstream-remove', async (e, id) => {
     const idx = cfg.upstreams.findIndex((u) => u.id === id);
     if (idx < 0) return { ok: false, error: '节点不存在' };
+    if (cfg.upstreams[idx].source === 'subscription') {
+      return { ok: false, error: '订阅节点由订阅管理，请到「节点订阅」中删除' };
+    }
     if (cfg.upstreams.length <= 1) return { ok: false, error: '至少保留一个节点' };
     cfg.upstreams.splice(idx, 1);
     if (cfg.activeUpstreamId === id) cfg.activeUpstreamId = cfg.upstreams[0].id;
@@ -1696,14 +2126,40 @@ function registerIpc() {
   });
 
   ipcMain.handle('upstream-activate', async (e, id) => {
-    if (!cfg.upstreams.find((u) => u.id === id)) return { ok: false, error: '节点不存在' };
+    const node = cfg.upstreams.find((u) => u.id === id);
+    if (!node) return { ok: false, error: '节点不存在' };
+    let blocked = false;
+    let blockReason = '';
+    if (node.source === 'subscription') {
+      const strict = (cfg.dns || {}).leakGuard !== false;
+      const ready = await ensureCoreStarted();
+      if (!ready || !ready.ok) {
+        blockReason = (ready && (ready.message || ready.code)) || '内核未就绪';
+        if (!strict) return { ok: false, error: blockReason };
+        blocked = true;
+      } else {
+        try {
+          await mihomoController.select('GHOST', node.mihomoName);
+        } catch (err) {
+          blockReason = err.message;
+          if (!strict) return { ok: false, error: blockReason };
+          // 切组失败时停掉内核，让 routeUpstream 写入黑洞端口，避免继续用组内旧节点
+          await mihomoController.stop({ quiet: true }).catch(() => {});
+          blocked = true;
+        }
+      }
+    }
     cfg.activeUpstreamId = id;
     saveConfig();
     await writeIni();
     health.availability = [];
     health.activeLatency = null;
     sendState(true);
-    toast(`已切换到 ${cfg.upstreams.find((u) => u.id === id).name}`, 'success');
+    if (blocked) {
+      toast(`已切换到 ${node.name}，但上游不可用：出口已阻断（${blockReason}）`, 'error');
+      return { ok: true, blocked: true, error: blockReason };
+    }
+    toast(`已切换到 ${node.name}`, 'success');
     testActiveUpstream(true).then(() => sendState(true));
     return { ok: true };
   });
@@ -1723,12 +2179,27 @@ function registerIpc() {
     return r;
   });
 
-  ipcMain.handle('upstream-test-all', async () => {
-    const list = cfg.upstreams.slice();
+  ipcMain.handle('upstream-test-all', async (e, opts = {}) => {
+    let list = cfg.upstreams.slice();
+    const filter = opts && opts.filter ? String(opts.filter) : 'all';
+    if (filter === 'manual') list = list.filter((u) => u.source !== 'subscription');
+    else if (filter.startsWith('sub:')) list = list.filter((u) => u.subscriptionId === filter.slice(4));
+    const limit = Math.max(1, Math.min(2000, Number(opts && opts.limit) || 300));
+    if (list.length > limit) {
+      toast(`节点较多（${list.length}），本次只检测前 ${limit} 个，可用上方筛选缩小范围`, 'info');
+      list = list.slice(0, limit);
+    }
     const results = {};
-    await Promise.all(list.map(async (n) => {
-      results[n.id] = await testUpstream(n);
-    }));
+    // 订阅节点可能有上千个，限并发避免把内核与 UI 拖死
+    let cursor = 0;
+    const workerCount = Math.min(4, list.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < list.length) {
+        const node = list[cursor++];
+        results[node.id] = await testUpstream(node);
+      }
+    });
+    await Promise.all(workers);
     for (const [id, r] of Object.entries(results)) health.results[id] = r;
     const active = activeUpstream();
     if (active && results[active.id]) {
@@ -1739,6 +2210,137 @@ function registerIpc() {
     }
     sendState(true);
     return results;
+  });
+
+  // --- 节点订阅 + 内置内核 ----------------------------------------------------
+  ipcMain.handle('subscription-preview', async (e, req) => {
+    try {
+      const parsed = (await loadSubscription(req || {})).parsed;
+      return {
+        ok: true,
+        kind: parsed.kind,
+        nodeCount: parsed.nodes.length,
+        stats: parsed.stats,
+        protocols: subscriptionProtocolSummary(parsed.nodes),
+        errors: (parsed.errors || []).slice(0, 8),
+        sample: parsed.nodes.slice(0, 20).map((n) => ({
+          name: n.name, protocol: n.protocol, server: n.mihomo.server, port: n.mihomo.port,
+        })),
+      };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('subscription-add', async (e, req) => {
+    try {
+      return await applySubscription(req || {}, null);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('subscription-update', async (e, id, req) => {
+    try {
+      return await applySubscription(req || {}, id);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('subscription-remove', async (e, id) => removeSubscription(id));
+
+  ipcMain.handle('subscription-refresh', async (e, id) => {
+    const r = await refreshSubscription(id);
+    if (r && r.ok) toast('订阅已更新', 'success');
+    else if (r && r.error) toast(r.error, 'error');
+    return r;
+  });
+
+  ipcMain.handle('subscription-refresh-all', async () => {
+    const results = [];
+    for (const sub of cfg.subscriptions.slice()) {
+      const r = await refreshSubscription(sub.id, { silent: true });
+      results.push({ id: sub.id, name: sub.name, ...r });
+    }
+    const okCount = results.filter((x) => x.ok).length;
+    toast(`订阅刷新完成：成功 ${okCount}/${results.length}`, okCount === results.length ? 'success' : 'info');
+    return { ok: true, results };
+  });
+
+  ipcMain.handle('core-status', async () => {
+    if (!mihomoController) return { ok: false, error: '内核模块未加载' };
+    const st = mihomoController.getStatus();
+    st.located = mihomoController.locate();
+    return { ok: true, core: st };
+  });
+
+  ipcMain.handle('core-install', async () => {
+    if (!mihomoController) return { ok: false, error: '内核模块未加载' };
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择 mihomo.exe',
+      properties: ['openFile'],
+      filters: [{ name: 'mihomo', extensions: ['exe'] }, { name: '所有文件', extensions: ['*'] }],
+    });
+    if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+    const res = await mihomoController.installFromFile(r.filePaths[0]);
+    if (res.ok) {
+      const started = await ensureCoreStarted();
+      toast(`内核 ${res.version} 已安装${started && started.ok ? '并启动' : ''}`, 'success');
+    } else {
+      toast(res.message || '内核安装失败', 'error');
+    }
+    sendState(true);
+    return res;
+  });
+
+  ipcMain.handle('core-download', async () => {
+    if (!mihomoController) return { ok: false, error: '内核模块未加载' };
+    toast('开始下载 mihomo 内核…', 'info');
+    const res = await mihomoController.download();
+    if (res.ok) {
+      const started = await ensureCoreStarted();
+      toast(`内核 ${res.version} 已安装${started && started.ok ? '并启动' : ''}`, 'success');
+    } else {
+      toast(res.message || '内核下载失败', 'error');
+    }
+    sendState(true);
+    return res;
+  });
+
+  ipcMain.handle('core-restart', async () => {
+    if (!mihomoController) return { ok: false, error: '内核模块未加载' };
+    const r = await mihomoController.restart();
+    if (r.ok) await writeIni();
+    sendState(true);
+    return r;
+  });
+
+  ipcMain.handle('core-stop', async () => {
+    if (!mihomoController) return { ok: false, error: '内核模块未加载' };
+    const r = await mihomoController.stop();
+    sendState(true);
+    return r;
+  });
+
+  ipcMain.handle('core-open-dir', async () => {
+    const dir = mihomoController ? mihomoController.openDir() : '';
+    if (dir) await shell.openPath(dir);
+    return { ok: !!dir, path: dir };
+  });
+
+  ipcMain.handle('core-settings', async (e, patch) => {
+    if (!cfg.core) cfg.core = defaultConfig().core;
+    if (patch && typeof patch === 'object') {
+      if (patch.autoUpdate !== undefined) cfg.core.autoUpdate = !!patch.autoUpdate;
+      if (patch.autoRestart !== undefined) cfg.core.autoRestart = !!patch.autoRestart;
+      if (patch.intervalHours !== undefined) {
+        cfg.core.intervalHours = Math.max(1, Math.min(168, Number(patch.intervalHours) || 6));
+      }
+    }
+    saveConfig();
+    sendState(true);
+    return { ok: true };
   });
 
   ipcMain.handle('dns-set', async (e, server, port) => {
@@ -1848,7 +2450,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('open-external', async (e, url) => {
-    if (typeof url === 'string' && /^https?:\/\//.test(url)) await shell.openExternal(url);
+    if (typeof url === 'string' && /^(https?:\/\/|ms-settings:)/.test(url)) await shell.openExternal(url);
     return { ok: true };
   });
 
@@ -1873,6 +2475,37 @@ function registerIpc() {
 async function tick() {
   sampleHistory();
   sendState();
+  coreStateTick();
+}
+
+// 内核运行状态变化时重写 INI：严格防泄漏模式下，内核不可用会立刻把出口
+// 指向黑洞端口（见 routeUpstream），本函数负责让这个变化及时生效。
+let coreStateBusy = false;
+let lastCoreRunning = null;
+async function coreStateTick() {
+  if (!mihomoController || coreStateBusy) return;
+  const running = mihomoController.isRunning();
+  if (lastCoreRunning === null) {
+    lastCoreRunning = running;
+    return;
+  }
+  if (running === lastCoreRunning) return;
+  const strict = (cfg.dns || {}).leakGuard !== false;
+  lastCoreRunning = running;
+  coreStateBusy = true;
+  try {
+    await writeIni();
+    if (strict) {
+      coreLog(running
+        ? '内核已就绪，出口恢复'
+        : '内核不可用：已按严格防泄漏阻断出口（127.0.0.1:1）');
+    }
+    sendState(true);
+  } catch (e) {
+    console.error('coreStateTick failed', e);
+  } finally {
+    coreStateBusy = false;
+  }
 }
 
 async function slowTick() {
@@ -1939,13 +2572,15 @@ async function watchdogTick() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1592,
-    height: 895,
-    minWidth: 1180,
-    minHeight: 720,
+    width: 1560,
+    height: 900,
+    minWidth: 1120,
+    minHeight: 700,
     title: 'Ghost Proxifier',
-    backgroundColor: '#080b0c',
+    backgroundColor: '#0a0d0e',
     icon: ICON_PATH,
+    // 无边框：标题栏由渲染层自绘，窗口控制走 IPC（见 registerIpc）。
+    frame: false,
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -1957,7 +2592,23 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
-  win.once('ready-to-show', () => win.show());
+
+  const sendWindowState = () => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send('window-state', {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
+    });
+  };
+  win.once('ready-to-show', () => {
+    win.show();
+    sendWindowState();
+  });
+  win.on('maximize', sendWindowState);
+  win.on('unmaximize', sendWindowState);
+  win.on('enter-full-screen', sendWindowState);
+  win.on('leave-full-screen', sendWindowState);
+
   win.on('close', (e) => {
     if (!quitting && cfg.general.closeToTray) {
       e.preventDefault();
@@ -1998,16 +2649,35 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     loadConfig();
+    syncSubscriptionNodes();
     saveConfig();
     await writeIni();
     registerIpc();
     startUdpListeners();
+
+    mihomoController = require('./mihomo')({
+      app,
+      ROOT,
+      getConfig: () => cfg,
+      saveConfig,
+      log: coreLog,
+      fetchBuffer,
+    });
     createWindow();
     createTray();
 
     setTimeout(() => { slowTick(); }, 500);
     setTimeout(() => { restoreManaged(); }, 900);
     setTimeout(() => { testActiveUpstream(true); }, 1500);
+    setTimeout(() => {
+      ensureCoreStarted().catch((e) => console.error('mihomo start failed', e));
+    }, 2200);
+    setTimeout(() => {
+      refreshSubscriptionsIfDue(true).catch((e) => console.error('subscription auto update failed', e));
+    }, 25000);
+    setInterval(() => {
+      refreshSubscriptionsIfDue(false).catch(() => {});
+    }, 30 * 60 * 1000);
     setTimeout(async () => {
       if (cfg.general.autoCheckUpdates === false) return;
       if (!String(cfg.general.updateUrl || '').trim()) return;
@@ -2040,6 +2710,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     quitting = true;
+    try { mihomoController && mihomoController.stop({ quiet: true }); } catch {}
     try { statsSock && statsSock.close(); } catch {}
     try { logSock && logSock.close(); } catch {}
     try { tray && tray.destroy(); } catch {}

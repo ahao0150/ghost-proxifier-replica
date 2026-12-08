@@ -14,6 +14,7 @@ const gpp = window.gpp;
 const I18N = {
   zh: {
     nav_process: '进程管理', nav_dns: 'DNS 安全', nav_upstream: '上游节点',
+    process_title: '活动进程',
     nav_stats: '流量统计', nav_license: '授权许可',
     upstream_status: '上游状态', process_sub: '只有被注入的进程才会通过代理隧道',
     go_settings: '去设置', smart_detect: '智能探测', smart_detect_sub: '拖入或点击',
@@ -32,6 +33,10 @@ const I18N = {
     primary_resolver: '主解析服务器', dns_edit_hint: '双击卡片内容以进行深度配置',
     block_local_dns: '拦截并代理本地 DNS',
     block_local_dns_sub: '将所有进程的 DNS 请求重定向至上游代理，防止 DNS 污染与泄露',
+    leak_guard: '上游失败时阻断出口（严格防泄漏）',
+    leak_guard_sub: '订阅节点内核未运行或切换失败时，强制让被托管进程断网，流量不会回退到旧节点或真实网络',
+    leak_blocked: '已阻断',
+    blocked_hint: '上游不可用，出口已阻断',
     recent_dns: '最近拦截记录', col_time: '时间', col_domain: '域名',
     col_resolved: '解析 IP（修正）', col_status: '状态',
     upstream_title: '上游代理节点',
@@ -115,8 +120,92 @@ const I18N = {
     restarted: '已重启并接管',
     terminal_count: '进程 ·', terminal_count2: '终端',
     add_node_btn: '添加节点',
+    // 节点订阅 / 内置内核
+    subs_manage: '节点订阅',
+    subs_add: '添加订阅',
+    subs_empty: '还没有订阅：可粘贴订阅地址、链接内容或导入本地文件',
+    subs_name: '订阅名称',
+    subs_kind: '订阅格式',
+    subs_kind_auto: '自动识别',
+    subs_kind_clash: 'Clash YAML',
+    subs_kind_v2ray: 'V2Ray 链接',
+    subs_url: '订阅地址',
+    subs_url_ph: 'https://example.com/subscribe?token=…',
+    subs_text: '粘贴内容',
+    subs_text_ph: '粘贴 Clash 配置，或 vmess:// / vless:// / trojan:// / ss:// 链接（支持整段 base64）',
+    subs_file: '选择本地文件',
+    subs_auto_update: '自动更新',
+    subs_interval: '更新间隔（小时）',
+    subs_preview: '预览解析',
+    subs_preview_result: '解析结果',
+    subs_preview_ok: '解析到 {n} 个节点',
+    subs_update_now: '立即更新',
+    subs_no_refresh: '粘贴导入的订阅无法自动更新，请重新导入',
+    subs_edit: '编辑',
+    subs_core_manage: '内核设置',
+    subs_delete: '删除订阅',
+    subs_delete_confirm: '确定删除该订阅及其全部节点？',
+    subs_saved: '订阅已保存',
+    subs_deleted: '订阅已删除',
+    subs_updated: '订阅已更新',
+    subs_nodes: '节点',
+    subs_updated_at: '更新时间',
+    subs_never: '从未更新',
+    subs_error: '最近错误',
+    subs_refresh_all: '刷新全部',
+    subs_none: '暂无订阅',
+    subs_badge: '订阅',
+    subs_filter_all: '全部节点',
+    subs_filter_manual: '手动节点',
+    subs_too_many: '节点较多，仅显示前 {n} 个，请用上方筛选缩小范围',
+    subs_import_url: '订阅地址',
+    subs_import_text: '粘贴内容',
+    subs_import_file: '本地文件',
+    subs_need_source: '请填写订阅地址、粘贴内容或选择文件',
+    subs_parsing: '正在解析…',
+    core_title: '内置内核',
+    core: '内核',
+    core_sub: '由 mihomo 把 vmess / vless / trojan / hy2 等订阅节点转换为本机 SOCKS5 出口',
+    core_state: '内核状态',
+    core_version: '版本',
+    core_path: '路径',
+    core_install: '导入 mihomo.exe',
+    core_download: '下载内核',
+    core_restart: '重启内核',
+    core_stop: '停止内核',
+    core_open_dir: '打开内核目录',
+    core_auto_restart: '崩溃自动重启',
+    core_auto_update: '订阅自动更新',
+    core_not_ready: '内核未就绪',
+    core_running: '运行中',
+    core_stopped: '已停止',
+    core_starting: '启动中',
+    core_error: '异常',
+    core_absent: '未安装',
+    core_ports: '本机出口端口',
+    core_nodes: '订阅节点数',
+    core_downloading: '正在下载内核，请稍候…',
+    core_settings_saved: '内核设置已保存',
+    subs_need_core: '激活订阅节点前需要先安装 mihomo 内核',
+    node_protocol: '协议',
+    node_server: '服务器',
+    node_source: '来源',
+    node_core_managed: '由内置内核转发',
+    node_readonly_hint: '订阅节点为只读，请到「节点订阅」中更新或删除',
+    protocol_http: 'HTTP',
+    protocol_socks5: 'SOCKS5',
+    protocol_ss: 'Shadowsocks',
+    protocol_ssr: 'SSR',
+    protocol_vmess: 'VMess',
+    protocol_vless: 'VLESS',
+    protocol_trojan: 'Trojan',
+    protocol_hysteria2: 'Hysteria2',
+    protocol_hysteria: 'Hysteria',
+    protocol_tuic: 'TUIC',
+    protocol_snell: 'Snell',
   },
   en: {
+    process_title: 'Active processes',
     nav_process: 'Processes', nav_dns: 'DNS Security', nav_upstream: 'Upstream',
     nav_stats: 'Traffic', nav_license: 'License',
     upstream_status: 'Upstream status', process_sub: 'Only injected processes are routed through the tunnel',
@@ -136,6 +225,10 @@ const I18N = {
     primary_resolver: 'Primary resolver', dns_edit_hint: 'Double-click to configure',
     block_local_dns: 'Intercept and proxy local DNS',
     block_local_dns_sub: 'Redirect every process DNS query through the upstream proxy to prevent leaks',
+    leak_guard: 'Block egress when the upstream fails (strict)',
+    leak_guard_sub: 'If the subscription core is not running or switching fails, force managed processes offline instead of falling back to the old node or the real network',
+    leak_blocked: 'Blocked',
+    blocked_hint: 'Upstream unavailable; egress blocked',
     recent_dns: 'Recent interceptions', col_time: 'Time', col_domain: 'Domain',
     col_resolved: 'Resolved IP (corrected)', col_status: 'Status',
     upstream_title: 'Upstream nodes',
@@ -219,6 +312,88 @@ const I18N = {
     restarted: 'Relaunched and proxied',
     terminal_count: 'processes ·', terminal_count2: 'terminals',
     add_node_btn: 'Add node',
+    subs_manage: 'Subscriptions',
+    subs_add: 'Add subscription',
+    subs_empty: 'No subscriptions yet: paste a subscription URL, link list or import a file',
+    subs_name: 'Name',
+    subs_kind: 'Format',
+    subs_kind_auto: 'Auto detect',
+    subs_kind_clash: 'Clash YAML',
+    subs_kind_v2ray: 'V2Ray links',
+    subs_url: 'Subscription URL',
+    subs_url_ph: 'https://example.com/subscribe?token=…',
+    subs_text: 'Paste content',
+    subs_text_ph: 'Paste a Clash config, or vmess:// / vless:// / trojan:// / ss:// links (base64 list supported)',
+    subs_file: 'Choose local file',
+    subs_auto_update: 'Auto update',
+    subs_interval: 'Update interval (hours)',
+    subs_preview: 'Preview',
+    subs_preview_result: 'Parsed',
+    subs_preview_ok: 'Parsed {n} nodes',
+    subs_update_now: 'Update now',
+    subs_no_refresh: 'Pasted subscriptions cannot auto-refresh; import them again',
+    subs_edit: 'Edit',
+    subs_core_manage: 'Core settings',
+    subs_delete: 'Delete subscription',
+    subs_delete_confirm: 'Delete this subscription and all of its nodes?',
+    subs_saved: 'Subscription saved',
+    subs_deleted: 'Subscription deleted',
+    subs_updated: 'Subscription updated',
+    subs_nodes: 'nodes',
+    subs_updated_at: 'Updated',
+    subs_never: 'Never updated',
+    subs_error: 'Last error',
+    subs_refresh_all: 'Refresh all',
+    subs_none: 'No subscriptions',
+    subs_badge: 'Subscription',
+    subs_filter_all: 'All nodes',
+    subs_filter_manual: 'Manual nodes',
+    subs_too_many: 'Too many nodes; showing only the first {n}. Narrow the filter above.',
+    subs_import_url: 'URL',
+    subs_import_text: 'Paste',
+    subs_import_file: 'File',
+    subs_need_source: 'Provide a URL, paste content, or choose a file',
+    subs_parsing: 'Parsing…',
+    core_title: 'Bundled core',
+    core: 'Core',
+    core_sub: 'mihomo converts vmess / vless / trojan / hy2 subscription nodes into a local SOCKS5 egress',
+    core_state: 'Core status',
+    core_version: 'Version',
+    core_path: 'Path',
+    core_install: 'Import mihomo.exe',
+    core_download: 'Download core',
+    core_restart: 'Restart core',
+    core_stop: 'Stop core',
+    core_open_dir: 'Open core folder',
+    core_auto_restart: 'Restart on crash',
+    core_auto_update: 'Auto-update subscriptions',
+    core_not_ready: 'Core not ready',
+    core_running: 'Running',
+    core_stopped: 'Stopped',
+    core_starting: 'Starting',
+    core_error: 'Error',
+    core_absent: 'Not installed',
+    core_ports: 'Local egress port',
+    core_nodes: 'Subscription nodes',
+    core_downloading: 'Downloading the core, please wait…',
+    core_settings_saved: 'Core settings saved',
+    subs_need_core: 'Install the mihomo core before activating subscription nodes',
+    node_protocol: 'Protocol',
+    node_server: 'Server',
+    node_source: 'Source',
+    node_core_managed: 'Forwarded by the bundled core',
+    node_readonly_hint: 'Subscription nodes are read-only; update or delete them in Subscriptions',
+    protocol_http: 'HTTP',
+    protocol_socks5: 'SOCKS5',
+    protocol_ss: 'Shadowsocks',
+    protocol_ssr: 'SSR',
+    protocol_vmess: 'VMess',
+    protocol_vless: 'VLESS',
+    protocol_trojan: 'Trojan',
+    protocol_hysteria2: 'Hysteria2',
+    protocol_hysteria: 'Hysteria',
+    protocol_tuic: 'TUIC',
+    protocol_snell: 'Snell',
   },
 };
 
@@ -232,6 +407,8 @@ const state = {
   processes: [],
   terminals: { procs: 0, terms: 0, conns: 0 },
   totals: { up: 0, down: 0, conns: 0, dnsBlocked: 0 },
+  core: null,
+  subFilter: 'all',
   history: new Array(60).fill(0),
   dnsRecords: [],
   health: { results: {}, activeLatency: null, availability: null, lastTestAt: null, samples: 0 },
@@ -282,6 +459,24 @@ function fmtTime(ts) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
 }
 
+function prefersReducedMotion() {
+  return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function cssVar(name, fallback = '') {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+
+function hexToRgba(hex, alpha = 1) {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return `rgba(48, 209, 88, ${alpha})`;
+  let h = m[1];
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const n = parseInt(h, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
 function basename(p) {
   return String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
 }
@@ -321,27 +516,57 @@ function processIcon(p, cls = 'process-icon') {
 
 function toast(message, type = 'info') {
   const stack = $('#toast-stack');
+  if (!stack) return;
   const el = document.createElement('div');
   el.className = `toast ${type}`;
+  el.setAttribute('role', 'status');
   el.innerHTML = `<span class="ti"></span><span>${esc(message)}</span>`;
   stack.appendChild(el);
   setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transform = 'translateY(4px)';
-    setTimeout(() => el.remove(), 220);
+    el.classList.add('leaving');
+    setTimeout(() => el.remove(), prefersReducedMotion() ? 0 : 200);
   }, 3200);
 }
 
 /* ============================== navigation ============================== */
 
+const PAGE_LABELS = {
+  process: 'nav_process',
+  upstream: 'nav_upstream',
+  dns: 'nav_dns',
+  stats: 'nav_stats',
+  license: 'nav_license',
+};
+
+function updateTitlebar() {
+  const label = t(PAGE_LABELS[currentPage] || 'nav_process');
+  const el = $('#tb-page');
+  if (el) el.textContent = label;
+  document.title = `Ghost Proxifier · ${label}`;
+}
+
 function setPage(page) {
   currentPage = page;
-  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
+  $$('.nav-item').forEach((b) => {
+    const on = b.dataset.page === page;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
   $$('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
   const wrap = $('#page-wrap');
   if (wrap) wrap.scrollTop = 0;
+  updateTitlebar();
+  syncScrollEdge();
   renderRightPanel();
   renderPage();
+}
+
+function syncScrollEdge() {
+  const wrap = $('#page-wrap');
+  const edge = $('#scroll-edge');
+  if (!wrap || !edge) return;
+  edge.classList.toggle('visible', wrap.scrollTop > 2);
 }
 
 function applyI18n() {
@@ -349,6 +574,7 @@ function applyI18n() {
     el.textContent = t(el.dataset.i18n);
   });
   document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+  updateTitlebar();
 }
 
 /* ============================== sidebar / pill ============================== */
@@ -399,7 +625,9 @@ function renderProcesses() {
   const empty = $('#process-empty');
   const procs = (state.processes || []).filter((p) => !p.terminal);
   empty.classList.toggle('hidden', procs.length > 0);
-  $('#managed-count').textContent = '';
+  $('#managed-count').textContent = procs.length
+    ? `${procs.length} ${lang === 'en' ? (procs.length === 1 ? 'app' : 'apps') : '个应用'}`
+    : '';
 
   const seen = new Set();
   for (const p of procs) {
@@ -413,6 +641,7 @@ function renderProcesses() {
         <span class="process-dot"></span>
         ${processIcon(p)}
         <span class="process-name"></span>
+        <span class="process-meta"></span>
         <span class="process-badge"></span>`;
       grid.appendChild(el);
       cardEls.set(p.pid, el);
@@ -420,7 +649,9 @@ function renderProcesses() {
       grid.appendChild(el);
     }
     el.style.setProperty('--accent', p.accent || '#35e57a');
+    el.title = p.name;
     el.querySelector('.process-name').textContent = p.name;
+    el.querySelector('.process-meta').textContent = `${fmtBytes(p.down)} ↓ · ${fmtBytes(p.up)} ↑`;
     const img = el.querySelector('img.process-icon');
     if (p.icon && !img) {
       el.querySelector('.process-icon')?.remove();
@@ -488,7 +719,7 @@ function renderStats() {
   const body = $('#ranking-body');
   const procs = (state.processes || []).slice().sort((a, b) => (b.down + b.up) - (a.down + a.up));
   if (!procs.length) {
-    body.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--muted-2);padding:26px 0">${esc(t('no_managed'))}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="4" class="empty">${esc(t('no_managed'))}</td></tr>`;
     return;
   }
   body.innerHTML = procs.map((p) => `
@@ -527,7 +758,10 @@ function drawChart(hist) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
 
-  const left = 52;
+  const accent = cssVar('--accent', '#30d158');
+  const text3 = cssVar('--text-3', '#707b7a');
+
+  const left = 54;
   const right = 10;
   const top = 14;
   const bottom = 22;
@@ -536,45 +770,36 @@ function drawChart(hist) {
   const peak = Math.max(...hist, 0);
   const max = niceMax(peak * 1.15 || 1024);
 
-  ctx.font = '10px "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.font = '10px "Segoe UI", "Microsoft YaHei UI", sans-serif';
   ctx.textBaseline = 'middle';
   for (let i = 0; i <= 4; i++) {
     const y = top + h - (h * i) / 4;
-    ctx.strokeStyle = i === 0 ? 'rgba(42,58,59,.75)' : 'rgba(30,42,43,.55)';
+    ctx.strokeStyle = i === 0 ? 'rgba(255,255,255,.1)' : 'rgba(255,255,255,.05)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(left, y + .5);
     ctx.lineTo(left + w, y + .5);
     ctx.stroke();
-    ctx.fillStyle = '#5f6f6e';
+    ctx.fillStyle = text3;
     ctx.textAlign = 'right';
     ctx.fillText(fmtRate((max * i) / 4), left - 9, y);
   }
 
   const n = hist.length || 60;
   const step = w / n;
-  const barW = Math.max(3, Math.min(11, step * 0.62));
+  const barW = Math.max(3, Math.min(10, step * 0.62));
   for (let i = 0; i < n; i++) {
     const v = Math.max(0, hist[i] || 0);
     const bh = Math.max(v > 0 ? 2 : 0, (v / max) * h);
     const x = left + i * step + (step - barW) / 2;
     const y = top + h - bh;
     if (bh <= 0) continue;
+    const isPeak = v === peak && peak > 0;
     const grad = ctx.createLinearGradient(0, y, 0, top + h);
-    if (v === peak && peak > 0) {
-      grad.addColorStop(0, '#7dffb0');
-      grad.addColorStop(.45, '#35e57a');
-      grad.addColorStop(1, '#0b7a3f');
-    } else {
-      grad.addColorStop(0, '#4ef08d');
-      grad.addColorStop(.55, '#22c55e');
-      grad.addColorStop(1, '#0a6b38');
-    }
-    ctx.save();
-    ctx.shadowColor = 'rgba(53,229,122,.55)';
-    ctx.shadowBlur = v === peak && peak > 0 ? 14 : 7;
+    grad.addColorStop(0, hexToRgba(accent, isPeak ? 1 : .82));
+    grad.addColorStop(1, hexToRgba(accent, isPeak ? .34 : .16));
     ctx.fillStyle = grad;
-    const r = Math.min(2.5, barW / 2, bh);
+    const r = Math.min(3, barW / 2, bh);
     ctx.beginPath();
     if (ctx.roundRect) {
       ctx.roundRect(x, y, barW, bh, [r, r, 0, 0]);
@@ -582,7 +807,6 @@ function drawChart(hist) {
       ctx.rect(x, y, barW, bh);
     }
     ctx.fill();
-    ctx.restore();
   }
 }
 
@@ -599,7 +823,7 @@ function renderDns() {
   const body = $('#dns-body');
   const rows = state.dnsRecords || [];
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted-2);padding:26px 0">${esc(t('no_records'))}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="5" class="empty">${esc(t('no_records'))}</td></tr>`;
     return;
   }
   body.innerHTML = rows.slice(0, 40).map((r) => {
@@ -607,7 +831,7 @@ function renderDns() {
     const icon = proc && proc.icon;
     return `<tr>
       <td class="mono">${fmtTime(r.ts)}</td>
-      <td class="td-ip" style="font-family:var(--font);font-size:11.5px;color:#d3dddc">${esc(r.domain)}</td>
+      <td class="td-domain">${esc(r.domain)}</td>
       <td class="td-ip">${esc(r.ips || '—')}</td>
       <td><div class="td-proc">${icon ? `<img src="${icon}" alt="">` : `<span class="letter">${esc((r.proc || '?')[0].toUpperCase())}</span>`}<span>${esc(r.proc || 'PID ' + r.pid)}</span></div></td>
       <td class="right"><span class="badge ${r.status === '已拦截' ? 'blocked' : 'redirect'}">${esc(r.status)}</span></td>
@@ -627,37 +851,323 @@ function nodeColors(name) {
   return palettes[h % palettes.length];
 }
 
+function protocolLabel(p) {
+  return t('protocol_' + p) || String(p || '').toUpperCase();
+}
+
+function coreStateText(core) {
+  const st = core && core.status;
+  if (st === 'running') return t('core_running');
+  if (st === 'starting') return t('core_starting');
+  if (st === 'error') return t('core_error');
+  if (st === 'absent') return t('core_absent');
+  if (st === 'stopped') return t('core_stopped');
+  return t('core_absent');
+}
+
+function renderUpstreamFilters(c) {
+  const el = $('#upstream-filters');
+  if (!el) return;
+  const subs = c.subscriptions || [];
+  if (!subs.length) {
+    el.innerHTML = '';
+    el.classList.remove('visible');
+    state.subFilter = 'all';
+    return;
+  }
+  el.classList.add('visible');
+  if (state.subFilter !== 'all' && state.subFilter !== 'manual' &&
+      !subs.find((s) => state.subFilter === `sub:${s.id}`)) {
+    state.subFilter = 'all';
+  }
+  const chips = [
+    ['all', t('subs_filter_all')],
+    ['manual', t('subs_filter_manual')],
+    ...subs.map((s) => [`sub:${s.id}`, `${s.name} (${s.nodeCount || 0})`]),
+  ];
+  el.innerHTML = chips.map(([key, label]) =>
+    `<button class="chip ${state.subFilter === key ? 'active' : ''}" data-filter="${esc(key)}">${esc(label)}</button>`).join('');
+}
+
+function filteredUpstreams(c) {
+  const all = c.upstreams || [];
+  if (state.subFilter === 'manual') return all.filter((n) => n.source !== 'subscription');
+  if (String(state.subFilter).startsWith('sub:')) {
+    const id = state.subFilter.slice(4);
+    return all.filter((n) => n.subscriptionId === id);
+  }
+  return all;
+}
+
 function renderUpstreams() {
   const list = $('#upstream-list');
   const c = state.config;
   if (!c) return;
-  const nodes = c.upstreams || [];
-  list.innerHTML = nodes.map((n) => {
-    const active = n.id === c.activeUpstreamId;
-    const r = state.health.results[n.id];
-    const [c1, c2] = nodeColors(n.name);
-    let status = `<span style="color:var(--muted-2)">${esc(t('untested'))}</span>`;
-    if (r && r.ok) status = `<span class="lat">${r.latency}ms</span> <span class="dot ok"></span> <span style="color:#9fbcae">${esc(t('available'))}</span>`;
-    else if (r && !r.ok) status = `<span class="fail">${esc(r.error || t('failed'))} · ${esc(t('failed'))}</span> <span class="dot bad"></span>`;
-    return `<div class="upstream-card ${active ? 'active' : ''}" data-id="${esc(n.id)}">
-      <div class="node-icon" style="--c1:${c1};--c2:${c2}">${esc((n.name || '?')[0].toUpperCase())}</div>
-      <div class="node-main">
-        <div class="node-name">${esc(n.name)}</div>
-        <div class="node-addr">${n.type === 'socks5' ? 'SOCKS5' : (n.type === 'shadowsocks' ? `SS · ${esc(n.method || 'aes-256-gcm')}` : 'Mixed')} · ${esc(n.host)}:${esc(n.port)}</div>
-      </div>
-      <div class="node-side">
-        <div style="text-align:right">
-          ${active ? `<div class="current">${esc(t('current'))}</div>` : ''}
-          <div class="node-state">${status}</div>
+  renderUpstreamFilters(c);
+  const allNodes = filteredUpstreams(c);
+  const MAX_SHOW = 500;
+  const nodes = allNodes.slice(0, MAX_SHOW);
+  if (!nodes.length) {
+    list.innerHTML = `<div class="upstream-empty hint">${esc((c.subscriptions || []).length ? t('subs_filter_all') : t('subs_empty'))}</div>`;
+  } else {
+    list.innerHTML = nodes.map((n) => {
+      const active = n.id === c.activeUpstreamId;
+      const r = state.health.results[n.id];
+      const [c1, c2] = nodeColors(n.name);
+      const isSub = n.source === 'subscription';
+      let status = `<span class="muted">${esc(t('untested'))}</span>`;
+      if (r && r.ok) status = `<span class="lat">${r.latency}ms</span> <span class="dot ok"></span> <span style="color:#9fbcae">${esc(t('available'))}</span>`;
+      else if (r && !r.ok) status = `<span class="fail">${esc(r.error || t('failed'))} · ${esc(t('failed'))}</span> <span class="dot bad"></span>`;
+      const coreRunning = !!(state.core && state.core.status === 'running');
+      const blocked = active && isSub && !coreRunning && c.dns?.leakGuard !== false;
+      if (blocked) status = `<span class="fail">${esc(t('leak_blocked'))}</span> <span class="dot bad"></span>`;
+      let kind = 'Mixed';
+      if (isSub) kind = `${protocolLabel(n.protocol)}${n.tls ? ' · TLS' : ''}`;
+      else if (n.type === 'socks5') kind = 'SOCKS5';
+      else if (n.type === 'shadowsocks') kind = `SS · ${esc(n.method || 'aes-256-gcm')}`;
+      const addr = isSub
+        ? [t('node_core_managed'), n.server ? `${n.server}:${n.serverPort || ''}` : ''].filter(Boolean).join(' · ')
+        : `${n.host}:${n.port}`;
+      return `<div class="upstream-card ${active ? 'active' : ''}" data-id="${esc(n.id)}">
+        <div class="node-icon" style="--c1:${c1};--c2:${c2}">${esc((n.name || '?')[0].toUpperCase())}</div>
+        <div class="node-main">
+          <div class="node-name">${esc(n.name)}${isSub ? ` <span class="badge sub">${esc(t('subs_badge'))}</span>` : ''}${active ? ` <span class="badge current">${esc(t('current'))}</span>` : ''}</div>
+          <div class="node-addr">${kind} · ${esc(addr)}</div>
         </div>
-        <button class="icon-btn" data-edit="${esc(n.id)}" title="Edit">${svgGear()}</button>
-      </div>
-    </div>`;
-  }).join('');
+        <div class="node-side">
+          <div class="node-state">${status}</div>
+          <button class="icon-btn" data-edit="${esc(n.id)}" title="${isSub ? esc(t('node_readonly_hint')) : 'Edit'}">${svgGear()}</button>
+        </div>
+      </div>`;
+    }).join('');
+    if (allNodes.length > MAX_SHOW) {
+      list.innerHTML += `<div class="upstream-empty hint">${esc(t('subs_too_many').replace('{n}', `${MAX_SHOW}/${allNodes.length}`))}</div>`;
+    }
+  }
 
   const last = state.health.lastTestAt;
   const sync = $('#upstream-sync');
-  sync.textContent = `${t('backend_sync')}: ${last ? fmtTime(last) : '--:--:--'}${t('url_mode')}`;
+  const parts = [`${t('backend_sync')}: ${last ? fmtTime(last) : '--:--:--'}${t('url_mode')}`];
+  if ((c.subscriptions || []).length || (c.core && c.core.status)) {
+    const core = state.core || c.core || {};
+    const port = core.ports && core.ports.main ? ` · 127.0.0.1:${core.ports.main}` : '';
+    parts.push(`${t('core_title')}: ${coreStateText(core)}${port}`);
+    const activeNode = (c.upstreams || []).find((u) => u.id === c.activeUpstreamId);
+    if (activeNode && activeNode.source === 'subscription' &&
+        core.status !== 'running' && c.dns?.leakGuard !== false) {
+      parts.push(t('blocked_hint'));
+    }
+  }
+  sync.textContent = parts.join(' · ');
+}
+
+/* ---------- subscriptions ---------- */
+
+function subName(id) {
+  const s = (state.config?.subscriptions || []).find((x) => x.id === id);
+  return s ? s.name : '—';
+}
+
+function subKindLabel(kind) {
+  if (kind === 'clash') return t('subs_kind_clash');
+  if (kind === 'v2ray') return t('subs_kind_v2ray');
+  return t('subs_kind_auto');
+}
+
+function subProtocolsText(sub) {
+  return Object.entries(sub.protocols || {}).map(([k, v]) => `${k}×${v}`).join(' · ');
+}
+
+function openSubscriptionsModal() {
+  const c = state.config || {};
+  const subs = c.subscriptions || [];
+  const core = state.core || {};
+  const body = `
+    <div class="sub-core-bar">
+      <span class="dot ${core.status === 'running' ? 'ok' : 'bad'}"></span>
+      <span>${esc(t('core_title'))}：<b>${esc(coreStateText(core))}</b>${core.version ? ` · ${esc(core.version)}` : ''}</span>
+      <span style="flex:1"></span>
+      <button class="btn btn-sm" id="sub-core">${esc(t('subs_core_manage'))}</button>
+    </div>
+    <div class="sub-list" id="sub-list">
+      ${subs.length ? subs.map((s) => {
+        const protocols = subProtocolsText(s);
+        return `<div class="sub-row" data-id="${esc(s.id)}">
+          <div class="sub-main">
+            <div class="sub-name">${esc(s.name)} <span class="badge sub">${esc(subKindLabel(s.kind))}</span>
+              ${s.autoUpdate === false ? '' : `<span class="badge cached">${esc(t('subs_auto_update'))}</span>`}</div>
+            <div class="sub-meta">${s.nodeCount || 0} ${esc(t('subs_nodes'))}${protocols ? ` · ${esc(protocols)}` : ''} · ${esc(t('subs_updated_at'))} ${s.lastUpdate ? esc(fmtTime(s.lastUpdate)) : esc(t('subs_never'))}</div>
+            ${s.lastError ? `<div class="sub-error">${esc(t('subs_error'))}: ${esc(s.lastError)}</div>` : ''}
+          </div>
+          <div class="sub-actions">
+            <button class="btn btn-sm" data-act="refresh">${esc(t('subs_update_now'))}</button>
+            <button class="btn btn-sm" data-act="edit">${esc(t('subs_edit'))}</button>
+            <button class="btn btn-sm btn-danger" data-act="delete">${esc(t('delete'))}</button>
+          </div>
+        </div>`;
+      }).join('') : `<div class="hint">${esc(t('subs_empty'))}</div>`}
+    </div>`;
+  const foot = `<button class="btn" id="sub-refresh-all">${esc(t('subs_refresh_all'))}</button>
+    <span style="flex:1"></span>
+    <button class="btn" data-close>${esc(t('cancel'))}</button>
+    <button class="btn btn-primary" id="sub-add">${esc(t('subs_add'))}</button>`;
+  openModal({
+    title: t('subs_manage'),
+    wide: true,
+    body,
+    foot,
+    onMount: (r) => {
+      r.querySelector('.modal-foot [data-close]').addEventListener('click', closeModal);
+      $('#sub-core', r).addEventListener('click', () => { closeModal(); openSettings('core'); });
+      $('#sub-add', r).addEventListener('click', () => { closeModal(); openSubscriptionForm(null); });
+      $('#sub-refresh-all', r).addEventListener('click', async () => {
+        toast(t('subs_parsing'), 'info');
+        const res = await gpp.subscriptions.refreshAll();
+        if (!res || !res.ok) toast((res && res.error) || '刷新失败', 'error');
+        closeModal();
+        openSubscriptionsModal();
+      });
+      r.querySelectorAll('.sub-row [data-act]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.closest('.sub-row').dataset.id;
+          const sub = (state.config?.subscriptions || []).find((x) => x.id === id);
+          if (btn.dataset.act === 'refresh') {
+            const res = await gpp.subscriptions.refresh(id);
+            if (res && res.ok) toast(res.skipped ? t('subs_no_refresh') : t('subs_updated'), res.skipped ? 'info' : 'success');
+            else toast((res && res.error) || '更新失败', 'error');
+            closeModal();
+            openSubscriptionsModal();
+          } else if (btn.dataset.act === 'edit') {
+            closeModal();
+            openSubscriptionForm(sub);
+          } else if (btn.dataset.act === 'delete') {
+            if (!window.confirm(t('subs_delete_confirm'))) return;
+            const res = await gpp.subscriptions.remove(id);
+            if (res && res.ok) toast(t('subs_deleted'), 'success');
+            else toast((res && res.error) || '删除失败', 'error');
+            closeModal();
+            openSubscriptionsModal();
+          }
+        });
+      });
+    },
+  });
+}
+
+function openSubscriptionForm(sub = null) {
+  const isEdit = !!sub;
+  const body = `
+    <div class="hint" style="margin:-2px 0 12px">${esc(t('core_sub'))}</div>
+    <div class="field"><label>${esc(t('subs_name'))}</label><input id="sub-name" value="${esc(sub?.name || '')}" placeholder="Airport / 自建订阅"></div>
+    <div class="field-row">
+      <div class="field"><label>${esc(t('subs_kind'))}</label>
+        <select id="sub-kind">
+          <option value="auto" ${!sub || sub.kind === 'auto' ? 'selected' : ''}>${esc(t('subs_kind_auto'))}</option>
+          <option value="clash" ${sub?.kind === 'clash' ? 'selected' : ''}>${esc(t('subs_kind_clash'))}</option>
+          <option value="v2ray" ${sub?.kind === 'v2ray' ? 'selected' : ''}>${esc(t('subs_kind_v2ray'))}</option>
+        </select>
+      </div>
+      <div class="field"><label>${esc(t('subs_auto_update'))}</label>
+        <label class="switch"><input type="checkbox" id="sub-auto" ${sub?.autoUpdate === false ? '' : 'checked'}><span></span></label>
+      </div>
+    </div>
+    <div class="field"><label>${esc(t('subs_url'))}</label>
+      <input id="sub-url" value="${esc(sub?.url || '')}" placeholder="${esc(t('subs_url_ph'))}"></div>
+    <div class="field"><label>${esc(t('subs_file'))}</label>
+      <input id="sub-file" type="file" accept=".yaml,.yml,.txt,.conf,.json">
+    </div>
+    <div class="field"><label>${esc(t('subs_text'))}</label>
+      <textarea id="sub-text" rows="6" placeholder="${esc(t('subs_text_ph'))}"></textarea></div>
+    <div id="sub-preview-box" class="sub-preview"></div>`;
+  const foot = `<button class="btn" id="sub-preview">${esc(t('subs_preview'))}</button>
+    <span style="flex:1"></span>
+    <button class="btn" data-close>${esc(t('cancel'))}</button>
+    <button class="btn btn-primary" id="sub-save">${esc(t('save'))}</button>`;
+  openModal({
+    title: isEdit ? t('subs_edit') : t('subs_add'),
+    wide: true,
+    body,
+    foot,
+    onMount: (r) => {
+      r.querySelector('.modal-foot [data-close]').addEventListener('click', closeModal);
+      const box = $('#sub-preview-box', r);
+      const collect = () => {
+        const url = $('#sub-url', r).value.trim();
+        const text = $('#sub-text', r).value;
+        const input = text.trim() ? 'text' : 'url';
+        return {
+          input,
+          url,
+          text,
+          kind: $('#sub-kind', r).value,
+          name: $('#sub-name', r).value.trim(),
+          autoUpdate: $('#sub-auto', r).checked,
+        };
+      };
+      const showPreview = (res) => {
+        if (!res) return;
+        if (!res.ok) {
+          box.innerHTML = `<span class="fail">${esc(res.error || t('subs_no_nodes'))}</span>`;
+          return;
+        }
+        const protocols = Object.entries(res.protocols || {}).map(([k, v]) => `${k}×${v}`).join(' · ');
+        const errors = (res.errors || []).slice(0, 3).map((e) => esc(e.reason || e)).join('；');
+        box.innerHTML = `<div>${esc(t('subs_preview_result') || '')} ${protocols || ''} · ${res.nodeCount} ${esc(t('subs_nodes'))}（${esc(subKindLabel(res.kind))}）</div>`
+          + (errors ? `<div class="fail" style="margin-top:4px">${esc(errors)}</div>` : '')
+          + ((res.sample || []).length ? `<div class="hint" style="margin-top:4px">${res.sample.slice(0, 5).map((n) => `${esc(n.protocol)} ${esc(n.server)}:${esc(n.port)}`).join(' · ')}</div>` : '');
+      };
+      $('#sub-file', r).addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        if (file.size > 32 * 1024 * 1024) { toast('文件超过 32MB', 'error'); return; }
+        try { $('#sub-text', r).value = await file.text(); }
+        catch (err) { toast(`读取文件失败：${err.message}`, 'error'); }
+      });
+      $('#sub-preview', r).addEventListener('click', async () => {
+        const req = collect();
+        if (!req.url && !req.text.trim()) { toast(t('subs_need_source'), 'error'); return; }
+        box.textContent = t('subs_parsing');
+        const res = await gpp.subscriptions.preview(req);
+        showPreview(res);
+      });
+      $('#sub-save', r).addEventListener('click', async () => {
+        const req = collect();
+        if (!req.url && !req.text.trim()) { toast(t('subs_need_source'), 'error'); return; }
+        box.textContent = t('subs_parsing');
+        const res = isEdit ? await gpp.subscriptions.update(sub.id, req) : await gpp.subscriptions.add(req);
+        if (!res || !res.ok) {
+          box.innerHTML = `<span class="fail">${esc((res && res.error) || '保存失败')}</span>`;
+          toast((res && res.error) || '保存失败', 'error');
+          return;
+        }
+        toast(t('subs_saved'), 'success');
+        if (res.nodeCount) toast(`${t('subs_preview_ok').replace('{n}', res.nodeCount)}`, 'info');
+        if (res.core && res.core.running === false && state.core && state.core.status !== 'running') {
+          toast(t('subs_need_core'), 'info');
+        }
+        closeModal();
+        setPage('upstream');
+        renderAll();
+      });
+    },
+  });
+}
+
+function openSubscribedNodeModal(node) {
+  const body = `
+    <div class="kv-row"><span class="k">${esc(t('node_protocol'))}</span><span class="v">${esc(protocolLabel(node.protocol))}</span></div>
+    <div class="kv-row"><span class="k">${esc(t('node_server'))}</span><span class="v">${esc(node.server || '—')}${node.serverPort ? `:${esc(node.serverPort)}` : ''}</span></div>
+    <div class="kv-row"><span class="k">Transport</span><span class="v">${esc(node.network || 'tcp')}${node.tls ? ' · TLS' : ''}</span></div>
+    <div class="kv-row"><span class="k">${esc(t('node_source'))}</span><span class="v">${esc(subName(node.subscriptionId))}</span></div>
+    <div class="divider"></div>
+    <div class="hint">${esc(t('node_readonly_hint'))}</div>`;
+  openModal({
+    title: node.name,
+    narrow: true,
+    body,
+    foot: `<button class="btn" data-close>${esc(t('cancel'))}</button>`,
+    onMount: (r) => r.querySelector('.modal-foot [data-close]').addEventListener('click', closeModal),
+  });
 }
 
 /* ============================== right panel ============================== */
@@ -755,21 +1265,38 @@ function renderAll() {
 
 /* ============================== modals ============================== */
 
-function closeModal() {
+let modalToken = 0;
+
+function closeModal(immediate = false) {
   const root = $('#modal-root');
-  root.innerHTML = '';
+  const overlay = root ? root.querySelector('.modal-overlay') : null;
   modalClose = null;
+  if (!root) return;
+  if (!overlay) {
+    root.innerHTML = '';
+    return;
+  }
+  // 新弹窗打断退场：直接换内容，不做「关掉再打开」的两段动画
+  const token = ++modalToken;
+  if (immediate || prefersReducedMotion()) {
+    root.innerHTML = '';
+    return;
+  }
+  overlay.classList.add('closing');
+  setTimeout(() => {
+    if (token === modalToken) root.innerHTML = '';
+  }, 150);
 }
 
 function openModal({ title, body, foot = '', wide = false, narrow = false, onMount }) {
-  closeModal();
   const root = $('#modal-root');
+  modalToken++;              // 取消上一次未完成的退场
   root.innerHTML = `
     <div class="modal-overlay">
-      <div class="modal ${wide ? 'wide' : ''} ${narrow ? 'narrow' : ''}">
+      <div class="modal ${wide ? 'wide' : ''} ${narrow ? 'narrow' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
         <div class="modal-head">
           <h3>${esc(title)}</h3>
-          <button class="modal-close" data-close>${svgX()}</button>
+          <button class="modal-close" data-close aria-label="关闭">${svgX()}</button>
         </div>
         <div class="modal-body">${body}</div>
         ${foot ? `<div class="modal-foot">${foot}</div>` : ''}
@@ -985,7 +1512,7 @@ function openSettings(tab = 'general') {
   const body = `
     <div class="settings-layout">
       <div class="settings-nav">
-        ${['general', 'proxy', 'dns', 'diagnostics', 'about'].map((k) => `<button data-tab="${k}" class="${tab === k ? 'active' : ''}">${esc(t(k))}</button>`).join('')}
+        ${['general', 'proxy', 'dns', 'core', 'diagnostics', 'about'].map((k) => `<button data-tab="${k}" class="${tab === k ? 'active' : ''}">${esc(t(k))}</button>`).join('')}
       </div>
       <div class="settings-content">
         <div class="settings-section ${tab === 'general' ? 'active' : ''}" data-sec="general">
@@ -1015,6 +1542,35 @@ function openSettings(tab = 'general') {
             <label class="switch"><input type="checkbox" id="set-doh" ${c.dns?.dohBlock ? 'checked' : ''}><span></span></label></div>
           <div class="settings-row"><div class="label">QUIC Block</div>
             <label class="switch"><input type="checkbox" id="set-quic" ${c.dns?.quicBlock ? 'checked' : ''}><span></span></label></div>
+          <div class="settings-row"><div><div class="label">${esc(t('leak_guard'))}</div><div class="sub">${esc(t('leak_guard_sub'))}</div></div>
+            <label class="switch"><input type="checkbox" id="set-leak-guard" ${c.dns?.leakGuard !== false ? 'checked' : ''}><span></span></label></div>
+        </div>
+        <div class="settings-section ${tab === 'core' ? 'active' : ''}" data-sec="core">
+          <div class="hint" style="margin:-2px 0 12px">${esc(t('core_sub'))}</div>
+          <div class="kv-row"><span class="k">${esc(t('core_state'))}</span><span class="v">${esc(coreStateText(state.core))}${state.core?.version ? ` · ${esc(state.core.version)}` : ''}</span></div>
+          <div class="kv-row"><span class="k">${esc(t('core_path'))}</span><span class="v" style="font-size:10px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(state.core?.path || '—')}</span></div>
+          <div class="kv-row"><span class="k">${esc(t('core_ports'))}</span><span class="v">${state.core?.ports?.main ? `127.0.0.1:${state.core.ports.main}` : '—'}</span></div>
+          <div class="kv-row"><span class="k">${esc(t('core_nodes'))}</span><span class="v">${state.core?.nodeCount ?? 0}</span></div>
+          <div class="divider"></div>
+          <div class="settings-row"><div><div class="label">${esc(t('core_auto_update'))}</div><div class="sub">${esc(t('subs_interval'))}</div></div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input id="set-core-hours" type="number" min="1" max="168" value="${esc(c.core?.intervalHours || 6)}" style="width:64px">
+              <label class="switch"><input type="checkbox" id="set-core-auto" ${c.core?.autoUpdate === false ? '' : 'checked'}><span></span></label>
+            </div></div>
+          <div class="settings-row"><div class="label">${esc(t('core_auto_restart'))}</div>
+            <label class="switch"><input type="checkbox" id="set-core-restart" ${c.core?.autoRestart === false ? '' : 'checked'}><span></span></label></div>
+          <div class="divider"></div>
+          <div class="settings-row"><div class="label">${esc(t('core_download'))}</div>
+            <div style="display:flex;gap:8px">
+              <button class="btn" id="set-core-download">${esc(t('core_download'))}</button>
+              <button class="btn" id="set-core-install">${esc(t('core_install'))}</button>
+            </div></div>
+          <div class="settings-row"><div class="label">${esc(t('core_restart'))}</div>
+            <div style="display:flex;gap:8px">
+              <button class="btn" id="set-core-restart-btn">${esc(t('core_restart'))}</button>
+              <button class="btn" id="set-core-stop">${esc(t('core_stop'))}</button>
+              <button class="btn" id="set-core-dir">${esc(t('core_open_dir'))}</button>
+            </div></div>
         </div>
         <div class="settings-section ${tab === 'diagnostics' ? 'active' : ''}" data-sec="diagnostics">
           <div class="settings-row"><div><div class="label">${esc(t('export_diag'))}</div><div class="sub">${esc(t('export_diag_sub'))}</div></div>
@@ -1064,6 +1620,17 @@ function openSettings(tab = 'general') {
   $('#set-run-diag', root).addEventListener('click', () => { closeModal(); openDiagnosticsModal(); });
   $('#set-open-config', root).addEventListener('click', () => gpp.openPath(state.configPath));
   $('#set-licenses', root).addEventListener('click', openLicensesModal);
+  const coreBusy = async (fn, msg) => {
+    toast(msg, 'info');
+    await fn();
+    closeModal();
+    openSettings('core');
+  };
+  $('#set-core-download', root).addEventListener('click', () => coreBusy(() => gpp.core.download(), t('core_downloading')));
+  $('#set-core-install', root).addEventListener('click', () => coreBusy(() => gpp.core.install(), t('core_install')));
+  $('#set-core-restart-btn', root).addEventListener('click', () => coreBusy(() => gpp.core.restart(), t('core_restart')));
+  $('#set-core-stop', root).addEventListener('click', () => coreBusy(() => gpp.core.stop(), t('core_stop')));
+  $('#set-core-dir', root).addEventListener('click', () => gpp.core.openDir());
   root.querySelector('.modal-foot [data-close]').addEventListener('click', closeModal);
 
   $('#set-save', root).addEventListener('click', async () => {
@@ -1084,9 +1651,15 @@ function openSettings(tab = 'general') {
         mode: $('#set-dns-proxy', root).checked ? 'proxy' : 'system',
         dohBlock: $('#set-doh', root).checked,
         quicBlock: $('#set-quic', root).checked,
+        leakGuard: $('#set-leak-guard', root).checked,
       },
     };
     await gpp.saveSettings(patch);
+    await gpp.core.saveSettings({
+      autoUpdate: $('#set-core-auto', root).checked,
+      autoRestart: $('#set-core-restart', root).checked,
+      intervalHours: Number($('#set-core-hours', root).value) || 6,
+    });
     state.config = { ...state.config, ...patch, general: { ...(state.config?.general || {}), ...patch.general }, dns: { ...(state.config?.dns || {}), ...patch.dns } };
     if (chosenLang !== lang) {
       lang = chosenLang;
@@ -1101,6 +1674,7 @@ function openSettings(tab = 'general') {
 
 /* ---------- upstream editor ---------- */
 function openUpstreamModal(node = null) {
+  if (node && node.source === 'subscription') return openSubscribedNodeModal(node);
   const isEdit = !!node;
   const body = `
     <div class="field"><label>${esc(t('node_name'))}</label><input id="up-name" value="${esc(node?.name || '')}" placeholder="NekoBox"></div>
@@ -1336,13 +1910,65 @@ async function openLicensesModal() {
 
 /* ============================== events ============================== */
 
+function bindTitlebar() {
+  const api = gpp && gpp.window;
+  if (!api) return;
+  const min = $('#win-min');
+  const max = $('#win-max');
+  const close = $('#win-close');
+  if (min) min.addEventListener('click', () => api.minimize());
+  if (max) max.addEventListener('click', () => api.toggleMaximize());
+  if (close) close.addEventListener('click', () => api.close());
+
+  const applyState = (s) => {
+    if (!s) return;
+    document.body.classList.toggle('is-maximized', !!s.maximized);
+    if (max) max.title = s.maximized ? '还原' : '最大化';
+  };
+  if (api.onState) api.onState(applyState);
+  if (api.getState) api.getState().then(applyState).catch(() => {});
+
+  const bar = $('#titlebar');
+  if (!bar) return;
+  bar.addEventListener('dblclick', (e) => {
+    if (e.target.closest('.win-controls')) return;
+    api.toggleMaximize();
+  });
+  // 右键标题栏弹出系统窗口菜单，保持和原生标题栏一致的预期
+  bar.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.win-controls')) return;
+    e.preventDefault();
+    api.openMenu();
+  });
+}
+
+function bindSidebar() {
+  const sidebar = $('#sidebar');
+  if (!sidebar) return;
+  try {
+    if (localStorage.getItem('gpp.sidebarCollapsed') === '1') sidebar.classList.add('collapsed');
+  } catch {}
+  const collapse = $('#collapse-btn');
+  if (collapse) {
+    collapse.addEventListener('click', () => {
+      const collapsed = sidebar.classList.toggle('collapsed');
+      try { localStorage.setItem('gpp.sidebarCollapsed', collapsed ? '1' : '0'); } catch {}
+    });
+  }
+  const settingsBtn = $('#btn-open-settings');
+  if (settingsBtn) settingsBtn.addEventListener('click', () => openSettings('general'));
+}
+
 function bindEvents() {
+  bindTitlebar();
+  bindSidebar();
+
+  $('#page-wrap').addEventListener('scroll', syncScrollEdge, { passive: true });
+  syncScrollEdge();
+
   $('#nav').addEventListener('click', (e) => {
     const b = e.target.closest('.nav-item');
     if (b) setPage(b.dataset.page);
-  });
-  $('#collapse-btn').addEventListener('click', () => {
-    $('#sidebar').classList.toggle('collapsed');
   });
   $('#btn-go-settings').addEventListener('click', () => openSettings('proxy'));
   $('#act-smart').addEventListener('click', openSmartScan);
@@ -1355,10 +1981,19 @@ function bindEvents() {
   $('#btn-export').addEventListener('click', () => gpp.exportReport().then((r) => { if (r?.ok) toast(t('export_ok'), 'success'); }));
   $('#btn-test-all').addEventListener('click', async () => {
     toast(t('testing'), 'info');
-    await gpp.upstream.testAll();
-    toast(t('all_tested'), 'success');
+    const res = await gpp.upstream.testAll({ filter: state.subFilter });
+    const total = res ? Object.keys(res).length : 0;
+    const ok = res ? Object.values(res).filter((r) => r && r.ok).length : 0;
+    toast(`${t('all_tested')} ${ok}/${total}`, 'success');
   });
   $('#btn-add-node').addEventListener('click', () => openUpstreamModal(null));
+  $('#btn-subscriptions').addEventListener('click', openSubscriptionsModal);
+  $('#upstream-filters').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-filter]');
+    if (!b) return;
+    state.subFilter = b.dataset.filter;
+    renderUpstreams();
+  });
   $('#dns-hero').addEventListener('dblclick', openDnsModal);
   $('#dns-proxy-toggle').addEventListener('change', (e) => gpp.dns.setProxyEnabled(e.target.checked));
   $('#upstream-list').addEventListener('click', (e) => {
@@ -1461,7 +2096,9 @@ async function bootstrap() {
 window.__gppDebug = {
   get state() { return state; },
   setPage, renderAll, openSettings, openSmartScan, openDnsModal, openProcessModal,
-  openTerminalModal, openDiagnosticsModal, toast,
+  openTerminalModal, openDiagnosticsModal, toast, openSubscriptionsModal,
+  openSubscriptionForm, renderUpstreams, openUpstreamModal, openLicensesModal,
+  openUpdateModal, openRunningPrompt, closeModal,
 };
 
 bootstrap();

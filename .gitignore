@@ -1,6 +1,7 @@
 app/node_modules/
 build/
 dist/
+dist-next/
 native/bin/*.dll
 native/bin/*.exe
 native/bin/legacy/
@@ -20,7 +21,9 @@ test/*-pid.txt
 test/udp-node-*.txt
 test/logs2.txt
 .github-token.txt
+.dsh/
 .tmp/
 repo/
 reference/
 native/bin/gpp_config.ini
+mihomo/

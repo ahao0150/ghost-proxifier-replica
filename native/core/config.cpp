@@ -91,6 +91,7 @@ static bool ReadIniFile(const std::string& path, GlobalConfig& cfg, int& logPort
         else if (key == "doh_block")   cfg.DohBlock = (val != "0");
         else if (key == "quic_block")  cfg.QuicBlock = (val != "0");
         else if (key == "udp_proxy")   cfg.UdpProxy = (val == "1");
+        else if (key == "leak_guard")  cfg.LeakGuard = (val != "0");
         else if (key == "log_port")    logPort = atoi(val.c_str());
     }
     return true;
@@ -113,6 +114,7 @@ static void LoadFromEnv(GlobalConfig& cfg, int& logPort) {
     if (GetEnvironmentVariableA("GHOST_DOH_BLOCK", buf, sizeof(buf))) cfg.DohBlock = (atoi(buf) != 0);
     if (GetEnvironmentVariableA("GHOST_QUIC_BLOCK", buf, sizeof(buf))) cfg.QuicBlock = (atoi(buf) != 0);
     if (GetEnvironmentVariableA("GHOST_UDP_PROXY", buf, sizeof(buf))) cfg.UdpProxy = (atoi(buf) != 0);
+    if (GetEnvironmentVariableA("GHOST_LEAK_GUARD", buf, sizeof(buf))) cfg.LeakGuard = (atoi(buf) != 0);
     if (GetEnvironmentVariableA("GHOST_LOG_PORT", buf, sizeof(buf))) logPort = atoi(buf);
 }
 

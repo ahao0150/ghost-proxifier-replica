@@ -241,7 +241,7 @@ UI 主进程：
 | 右侧栏 | 按页面切换：网络诊断 / 实时日志 / 节点状态 |
 | 托盘/设置 | 关闭最小化、语言、排障包、自动更新（签名清单） |
 
-复刻版按截图 1:1 还原了布局、配色、卡片、字体层级、图表、日志面板与弹窗交互；设置页因原版未提供截图，按相同设计语言补全。
+复刻版早期按截图还原布局与信息结构；1.4.0 起按 Apple 人机界面规范重做视觉与交互：无边框窗口 + 自绘标题栏（窗口控制贴合 Windows 11）、材质分层（侧栏/标题栏/弹窗的毛玻璃与细描边）、尺寸相关字距、克制动效与「减少动态 / 减少透明 / 高对比」适配。信息架构与功能保持不变。
 
 ---
 
@@ -267,6 +267,8 @@ UI 主进程：
 
 - 注入：`native/core/ghost_core.cpp`、`native/ctl/main.cpp`（EntryDetour shellcode + SetThreadContext）
 - TCP Hook：`native/core/hooks_socket.cpp`
+- 子进程即时注入：`native/core/hooks_process.cpp`、`native/core/injector.cpp`、`native/core/shellcode.cpp`
+- DNS Hook 与严格防泄漏：`native/core/hooks_dns.cpp`（`LeakGuardEnabled`）、`native/core/config.cpp`（`leak_guard`）
 - DNS Hook：`native/core/hooks_dns.cpp`、`native/core/dns.cpp`
 - 代理握手：`native/core/proxy.cpp`
 - UDP 中继：`native/core/udp.cpp`
@@ -276,6 +278,10 @@ UI 主进程：
 - Watchdog：`app/main.js`（`watchdogTick`）
 - 配置热加载：`native/core/config.cpp`
 - 统计/日志：`native/core/utils.cpp`
+- 订阅解析：`app/subscription.js`
+- 内核配置生成：`app/core-config.js`
+- 内核进程/外部控制 API：`app/mihomo.js`
+- 内核下载脚本：`tools/fetch-mihomo.js`
 - UI 主进程：`app/main.js`
 - 渲染：`app/src/app.js`、`app/src/styles.css`
 
@@ -353,3 +359,165 @@ Packaged app:  v1.1.0, nativeReady=true, UWP names UTF-8, Clash URL Test OK
 - 失败后 60 秒退避，避免对受保护进程反复尝试。
 - 记录上游健康状态从可用→失败/失败→可用的变化到日志面板。
 - 不重启已经退出的应用；子进程注入仍由 2.4 秒的进程树刷新负责。
+
+## 16. 节点订阅与内置 mihomo 内核
+
+### 16.1 为什么需要内核
+
+注入引擎（`gpp_core_x64.dll`）只实现 HTTP CONNECT、SOCKS5 与 Shadowsocks AEAD 三种上游（`native/core/proxy.cpp`、`native/core/ss.cpp`），而 Clash / V2Ray 订阅的主体是 vmess、vless、trojan、hysteria2、tuic 等协议。因此订阅节点统一交给捆绑的 **mihomo** 做协议转换：mihomo 在 `127.0.0.1` 上开一个 mixed 入站（主出口），Electron 主进程只把订阅节点当作本机 SOCKS5 上游写进原生 INI。这样注入层、DNS 子系统与 UDP 中继都无需改动。
+
+```
+订阅 URL / 文件 / 粘贴
+  └─ app/subscription.js：拉取 → 识别格式 → 解析 → 归一化节点（字段白名单、去重、名称唯一化）
+        └─ cfg.subscriptions[].nodes + cfg.upstreams[] 镜像（source=subscription）
+              └─ app/core-config.js：生成 config.yaml（proxies + GHOST select 组 + listener）
+                    └─ app/mihomo.js：-t 校验 → 启动子进程 → 外部控制 API（切换/测延迟）
+                          └─ listener ghost-main → 原生 INI: proxy=127.0.0.1:<main>  type=socks5 udp=1
+```
+
+### 16.2 订阅解析（`app/subscription.js`，纯 Node）
+
+- **格式识别**：明文分享链接 / 整段或逐行 base64 / Clash YAML（含 provider 片段）。
+- **Clash**：自写缩进解析器（映射、序列、flow `[]`/`{}`、双/单引号、行内注释、块标量），只消费顶层 `proxies`；未知协议（juicity/wireguard 等）跳过并计数，不整体失败。
+- **V2Ray**：`vmess://`（base64 JSON）、`vless://`、`trojan://`、`ss://`（SIP002 与旧式、`plugin`/`plugin-opts`）、`ssr://`、`hysteria2://`/`hy2://`、`tuic://`、`socks5://`、`http(s)://`。query 参数映射到 mihomo 字段：`network` → `ws-opts`/`grpc-opts`/`h2-opts`，`security=tls|reality` → `tls`/`servername`/`reality-opts`/`client-fingerprint`，`allowInsecure` → `skip-cert-verify`，`alpn`、`flow` 等。
+- **归一化**：类型白名单、必填凭证校验、server/port 校验、名称长度与控制符清洗、跨订阅名称唯一化、`sha1(type|server|port|凭证|传输)` 去重、单订阅 1000 / 全局 3000 上限。
+- **YAML 输出**（`toYaml`）：字符串一律双引号 JSON 转义，键按需加引号，供 mihomo 配置生成使用。
+
+### 16.3 内核配置与生命周期（`app/core-config.js`、`app/mihomo.js`）
+
+- **配置**：`mode: rule`、`profile.store-selected`、`external-controller: 127.0.0.1:<随机端口>` + 随机 `secret`、一个 `select` 组 `GHOST`、一个 `mixed` listener（`proxy` 字段把入站直接绑定到该组，`udp: true`）、`rules: [MATCH,GHOST]` 兜底。
+- **端口**：启动时在 31000–31899 区间探测空闲端口并持久化到 `cfg.core.ports`，重启不变，避免已注入进程重连抖动。
+- **启动**：`mihomo -t -d <userData>/mihomo -f config.yaml` 先校验配置；失败时从 stderr 提取节点名/索引，剔除内核不支持的节点后重试（最多 3 轮），再 spawn；轮询 `GET /version` 等待就绪（≤15 秒）。
+- **切换与测延迟**：激活订阅节点 = `PUT /proxies/GHOST {"name": "<mihomoName>"}` + 重写 INI，不重启内核；测延迟 = `GET /proxies/<name>/delay`。
+- **崩溃恢复**：非主动退出时 5 秒后重启，5 分钟内最多 3 次；`before-quit` 强制结束子进程；配置校验失败不会留下半启动状态。
+- **订阅更新**：手动「立即更新」与定时自动更新（默认 6 小时，可关）；节点集合无变化时不重启内核；有变化则重建配置并重启，重启后恢复上次选择。
+- **安装方式**：设置 → 内核 → 「导入 mihomo.exe」或「下载内核」（GitHub Releases 最新 Windows amd64 包，优先校验 `.sha256`，`Expand-Archive` 解压后确认 `mihomo -v` 可执行）。打包时通过 `--extra-resource=../mihomo` 放入 `resources/mihomo`；开发运行时查找 `userData/mihomo`、`<项目根>/mihomo`、`resources/mihomo`。
+
+### 16.4 配置与 IPC
+
+- `config.json` 新增 `subscriptions[]`（来源、格式、URL、自动更新、节点列表、上次更新时间/错误）与 `core{path, ports, secret, nodes, autoUpdate, intervalHours, autoRestart}`；节点凭证与手动节点密码同级保存在本地。
+- `publicConfig()` 剥离 `core.nodes`、`core.secret`、订阅节点完整 `mihomo` 对象与订阅 `nodes`，避免每秒状态推送携带大对象；渲染层只拿到展示字段（协议、服务器、端口、TLS、订阅归属）。
+- 新增 IPC：`subscription-preview/add/update/remove/refresh/refresh-all`、`core-status/install/download/restart/stop/open-dir/settings`。
+- 订阅节点在「上游节点」页只读（详情弹窗），删除/编辑走订阅管理；激活失败（内核未安装/启动失败/切换失败）时不修改当前节点。
+
+### 16.5 验证记录（本次新增）
+
+```
+subscription 单测（test/subscription.test.js）：12 项通过
+  clash 解析/flow 写法/去重/整体 base64/vmess JSON/SIP002+旧式 ss/名称唯一化/坏数据容错/YAML 转义
+core-config 单测（test/core-config.test.js）：5 项通过（含 mihomo -t）
+内核端到端（test/mihomo-core.test.js）：8 项通过
+  本地 ss-server 节点 → mihomo mixed 出口 → 目标返回 HELLO_FROM_PROXY_TARGET；
+  代理组 API、切换节点、延迟测试
+Electron 集成冒烟（test/subscription-smoke.js）：9 项通过
+  添加订阅 → 内核自动启动并分配端口 → 激活节点写 INI（socks5 + udp）→ 延迟 1ms → 上游页渲染 → 停止内核
+```
+
+> UDP 说明：订阅节点经 mixed listener 的 SOCKS5 UDP 转发，原生引擎对 socks5 上游启用 `udp_proxy=1`；内核自身是否转发 UDP 取决于节点协议（如 vmess/trojan 的 UDP 支持与服务器策略）。
+
+## 17. 严格防泄漏（上游失败即断网）
+
+### 17.1 威胁模型与审计结论
+
+当上游（尤其是订阅节点经本机内核转发）不可用时，必须保证被托管进程**没有任何可用出口回退到真实网络**。逐层审计结果：
+
+| 路径 | 原行为 | 结论 |
+| --- | --- | --- |
+| TCP `connect` | 目标被改写为代理地址，代理不可达则 `connect` 失败；握手失败关闭 socket | 已 fail-closed |
+| TCP 防绕过 | 注入前已存在的外部 socket 在 send/recv 时被关闭，强制重连 | 已 fail-closed |
+| Shadowsocks 路径 | 中继监听创建失败直接 `WSAECONNREFUSED` | 已 fail-closed |
+| UDP `sendto` / `WSASendTo` | 无 SOCKS5/SS UDP 上游时返回 `WSAENETUNREACH`；有上游但中继失败同样拒绝 | 已 fail-closed |
+| QUIC (UDP 443) | 阻断并关闭 socket，迫使 TCP 回退 | 已 fail-closed |
+| DNS（`getaddrinfo` / `GetAddrInfoW` / `gethostbyname` / `GetAddrInfoExW` / `DnsQuery_W/A/Ex`） | 代理 DNS 失败后**回退系统解析**，域名直发本地 DNS（真实网络） | **泄漏，已修复** |
+
+因此需要补的是 DNS 回退，以及应用层在内核未就绪时确保 INI 不残留可用出口。
+
+### 17.2 原生引擎补丁（`leak_guard`）
+
+- `GlobalConfig.LeakGuard`（默认 `true`），INI 键 `leak_guard`，环境变量 `GHOST_LEAK_GUARD`，支持热加载。
+- 7 个 DNS hook 在“代理 DNS 解析失败”分支前判断：严格模式下记录 `[LeakGuard]` 日志、累加 DNS 拦截计数并返回失败（`WSAHOST_NOT_FOUND` / `DNS_ERROR_RCODE_NAME_ERROR` / `gethostbyname` 返回 `NULL`），不再调用系统解析器。
+- 非严格模式（`leak_guard=0`）保留原回退行为，兼容“上游 DNS 不可用但仍希望依赖系统 DNS”的场景。
+
+### 17.3 应用层加固
+
+1. **黑洞出口**：`routeUpstream()` 对订阅节点检查内核运行状态；严格模式下内核未运行（停止、崩溃、启动中、未安装）时，原生 INI 写 `proxy=127.0.0.1 port=1`（无监听），被托管进程连接立即失败。
+2. **状态驱动**：`coreStateTick()` 每秒检测内核运行状态变化，变化时重写 INI，让“阻断/恢复”在 1 秒内生效。
+3. **激活即接管**：激活订阅节点时若内核启动或切组失败，严格模式下**仍切换到该节点**并写黑洞端口（返回 `{ok:true, blocked:true}`），而不是保留旧节点继续出网；切组失败还会停掉内核，避免继续使用组内旧选择。
+4. **界面可见**：上游卡片显示「已阻断」，顶部同步行提示「上游不可用，出口已阻断」。
+5. **开关**：设置 → DNS →「上游失败时阻断出口（严格防泄漏）」，默认开启；写入 INI 的 `leak_guard`。
+
+### 17.4 验证记录
+
+```
+注入 Node 探针（test/dns-leak-probe.js），INI 指向不可达的 127.0.0.1:9：
+  注入前    OK 172.66.147.243      （系统 DNS，真实网络）
+  注入后    FAIL ENOTFOUND         （leak_guard=1：拒绝系统解析）
+  改 INI 为 leak_guard=0（热加载）
+  注入后    OK 172.66.147.243      （回退系统解析，开关生效）
+
+本地订阅节点（test/ss-server.js + 假 DNS）场景：
+  注入前    OK 172.66.147.243      （系统 DNS）
+  注入后    OK 203.0.113.10        （经订阅节点 → 假 DNS，正常代理路径不受影响）
+
+Electron 集成冒烟新增：
+  内核停止后 INI 变为 port=1 且界面显示「已阻断」
+  内核恢复后 INI 恢复实际端口
+  内核缺失时激活订阅节点返回 {ok:true, blocked:true} 并写 port=1
+```
+
+> 构建：补丁 DLL 用 `D:\tools\winlibs\mingw64`（GCC 16.2.0）+ CMake Ninja 构建（源码复用到纯 ASCII 路径 `D:\gpp-build` 规避 make 对中文路径的限制）；旧 DLL 备份在 `native/bin/legacy/gpp_core_x64_before_leakguard.dll`。
+
+### 17.5 子进程即时注入（CreateProcess hook）
+
+主进程的进程树刷新是 2.4 秒轮询，托管进程里的**一次性子进程**（例如终端里的 `curl`）会在被注入前完成请求并直连真实网络。补丁在 DLL 内 hook `CreateProcessW` / `CreateProcessA`（`native/core/hooks_process.cpp`）：
+
+- 以 `CREATE_SUSPENDED` 创建子进程，用 EntryDetour（`SetThreadContextInject`）把同一 DLL 注入，再恢复线程；若调用者自己要求挂起，则不代替其恢复。
+- 只注入同架构（x64）子进程；32 位子进程跳过并正常放行；注入失败也立即 `ResumeThread`，不会阻塞应用。
+- `node=Direct`（直连模式）不注入；`g_ShuttingDown` 时直接透传。
+- 子进程内的 DLL 也会 hook `CreateProcess`，因此多级进程链（cmd → cmd → curl）同样被即时接管。
+- 每次重新初始化都会重建 hook（eject 后旧的 trampoline 已失效，不能因为 real_* 非空而跳过）。
+
+验证：
+
+```
+托管 cmd 内 curl（一次请求，<2.4s）       → HELLO_FROM_PROXY_TARGET（走测试代理）
+两级 cmd 链（cmd → cmd → curl）           → HELLO_FROM_PROXY_TARGET
+托管 cmd 启动 32 位 SysWOW64 cmd          → 正常执行，未卡死
+订阅集成冒烟（11 项）、DNS 代理/阻断回归  → 全部通过
+```
+
+### 17.6 eject 安全与重新注入
+
+修复子进程注入后，`eject`（停止托管）不再调用 `FreeLibrary`：
+
+- 旧实现 `GhostShutdown` 后立刻 `FreeLibrary`，目标进程偶发在 `gpp_core_x64.dll_unloaded` 地址崩溃（实测 Antigravity 进程 0xC0000005）。原因是卸载时仍有短生命周期线程/回调在 DLL 代码内。
+- 现在 `GhostShutdown` 在 `MH_DisableHook` 后先等待在途调用返回，再关闭 socket/中继并等待 worker 线程（最多 10 秒）；`gppctl eject` 只停用 hook、保留模块（返回 `unloaded:false`）。
+- 后续 `inject` 发现模块已加载时，远程调用导出的 `GhostInit` 重新初始化（`SetupThreadInternal` 会清除 `g_ShuttingDown` 并重建全部 hook，包括 CreateProcess hook）。
+- 验证：hold 进程注入 → 请求走代理；eject → 直连失败但进程存活；再次 inject → 请求恢复代理，进程无崩溃。
+
+### 17.7 本地主机名放行（修复 localhost 被当作外网域名）
+
+严格 DNS 防泄漏上线后，被注入进程解析 `localhost` 也会走代理 DNS，失败后拒绝回退系统解析，导致依赖它的本地服务无法启动。实测 Antigravity 的 Go 语言服务器：
+
+```
+F1201 main.go:354] Language server failed - listen tcp: lookup localhost: no such host
+→ Antigravity 弹窗 “Language server exited unexpectedly (code=2)”
+```
+
+修复（`native/core/hooks_dns.cpp` 的 `IsLocalHostName`）：7 个 DNS API 在进入代理解析前放行
+
+- `localhost` 与任意 `*.localhost`
+- 单标签主机名（不含点，如机器名）——不来自公网 DNS，放行不构成泄漏
+
+验证（代理指向不可达的 127.0.0.1:9、`leak_guard=1`）：
+
+```
+注入后 dns.lookup('localhost')      → OK 127.0.0.1（放行）
+注入后 net.listen(0,'localhost')    → LISTEN OK（复现语言服务器失败点，已修复）
+注入后 dns.lookup('example.com')    → FAIL ENOTFOUND（外网域名仍阻断）
+```
+
+
+
+
+

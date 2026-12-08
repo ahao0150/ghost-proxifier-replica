@@ -1,13 +1,15 @@
 {
   "name": "ghost-proxifier-replica",
-  "version": "1.1.0",
+  "version": "1.4.0",
   "description": "Ghost Proxifier Pro replica — Windows process-level transparent proxy",
   "main": "main.js",
   "private": true,
   "author": "Replica for local study",
   "license": "MIT",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "fetch-core": "node ../tools/fetch-mihomo.js",
+    "package": "electron-packager . GhostProxifier --platform=win32 --arch=x64 --out=../dist --overwrite --extra-resource=../mihomo --icon=../repo/app_icon.ico"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",

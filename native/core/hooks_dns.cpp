@@ -1,8 +1,31 @@
-﻿#include "globals.h"
+#include "globals.h"
+#include <cctype>
 
 // ============================================================================
 // DNS Hook Implementations
 // ============================================================================
+
+// 严格防泄漏：代理 DNS 解析失败时是否允许回退到系统解析。
+// 系统解析会把域名直接暴露给本地 DNS（真实网络），因此默认拒绝。
+static bool LeakGuardEnabled() {
+    std::lock_guard<std::mutex> lock(g_ConfigMutex);
+    return g_Config.LeakGuard;
+}
+
+// 本地主机名必须走系统解析：localhost / *.localhost 永远指向回环地址，
+// 送进代理 DNS 只会解析失败（例如 Go 的 net.Listen("tcp","localhost:0")）。
+// 单标签主机名（无点，如机器名）同理：它们不来自公网 DNS，放行不构成泄漏。
+static bool IsLocalHostName(const char* name) {
+    if (!name || !*name) return false;
+    std::string s(name);
+    for (auto& c : s) c = (char)tolower((unsigned char)c);
+    while (!s.empty() && s.back() == '.') s.pop_back();
+    if (s.empty()) return false;
+    if (s == "localhost") return true;
+    if (s.size() > 10 && s.compare(s.size() - 10, 10, ".localhost") == 0) return true;
+    if (s.find('.') == std::string::npos) return true;
+    return false;
+}
 
 INT WSAAPI hook_getaddrinfo(PCSTR pNodeName, PCSTR pServiceName, const ADDRINFOA* pHints, PADDRINFOA* ppResult) {
     if (!g_Initialized) return real_getaddrinfo(pNodeName, pServiceName, pHints, ppResult);
@@ -12,7 +35,7 @@ INT WSAAPI hook_getaddrinfo(PCSTR pNodeName, PCSTR pServiceName, const ADDRINFOA
         //NetLog("[DNS-HOOK] getaddrinfo(%s) called, dnsMode=%s", pNodeName, g_Config.DnsMode.c_str());
     }
     // If not a domain name (NULL or already an IP), pass through
-    if (!pNodeName || inet_addr(pNodeName) != INADDR_NONE) {
+    if (!pNodeName || inet_addr(pNodeName) != INADDR_NONE || IsLocalHostName(pNodeName)) {
         return real_getaddrinfo(pNodeName, pServiceName, pHints, ppResult);
     }
     std::string domain = pNodeName;
@@ -42,6 +65,11 @@ INT WSAAPI hook_getaddrinfo(PCSTR pNodeName, PCSTR pServiceName, const ADDRINFOA
         return real_getaddrinfo(ip_str, pServiceName, pHints, ppResult);
     }
     // Fallback to system resolver if proxy DNS fails
+    if (LeakGuardEnabled()) {
+        g_DnsBlocked++;
+        NetLog("[LeakGuard] getaddrinfo: proxy DNS failed for %s, system DNS blocked", pNodeName);
+        return WSAHOST_NOT_FOUND;
+    }
     NetLog("[DNS-Proxy] getaddrinfo: proxy DNS failed for %s, fallback", pNodeName);
     INT ret = real_getaddrinfo(pNodeName, pServiceName, pHints, ppResult);
     if (ret == 0 && ppResult && *ppResult) {
@@ -65,7 +93,7 @@ INT WSAAPI hook_GetAddrInfoW(PCWSTR pNodeName, PCWSTR pServiceName, const ADDRIN
     WideCharToMultiByte(CP_UTF8, 0, pNodeName, -1, ascii_node, sizeof(ascii_node), NULL, NULL);
     //NetLog("[DNS-HOOK] GetAddrInfoW(%s) called, dnsMode=%s", ascii_node, g_Config.DnsMode.c_str());
     // If already an IP address, pass through
-    if (inet_addr(ascii_node) != INADDR_NONE) {
+    if (inet_addr(ascii_node) != INADDR_NONE || IsLocalHostName(ascii_node)) {
         return real_GetAddrInfoW(pNodeName, pServiceName, pHints, ppResult);
     }
     std::string domain = ascii_node;
@@ -97,6 +125,11 @@ INT WSAAPI hook_GetAddrInfoW(PCWSTR pNodeName, PCWSTR pServiceName, const ADDRIN
         return real_GetAddrInfoW(wip, pServiceName, pHints, ppResult);
     }
     // Fallback to system resolver
+    if (LeakGuardEnabled()) {
+        g_DnsBlocked++;
+        NetLog("[LeakGuard] GetAddrInfoW: proxy DNS failed for %s, system DNS blocked", ascii_node);
+        return WSAHOST_NOT_FOUND;
+    }
     NetLog("[DNS-Proxy] GetAddrInfoW: proxy DNS failed for %s, fallback", ascii_node);
     INT ret = real_GetAddrInfoW(pNodeName, pServiceName, pHints, ppResult);
     if (ret == 0 && ppResult && *ppResult) {
@@ -112,7 +145,7 @@ INT WSAAPI hook_GetAddrInfoW(PCWSTR pNodeName, PCWSTR pServiceName, const ADDRIN
 
 struct hostent* WSAAPI hook_gethostbyname(const char* name) {
     if (!g_Initialized) return real_gethostbyname(name);
-    if (!name || inet_addr(name) != INADDR_NONE) {
+    if (!name || inet_addr(name) != INADDR_NONE || IsLocalHostName(name)) {
         return real_gethostbyname(name);
     }
     std::string domain = name;
@@ -143,6 +176,12 @@ struct hostent* WSAAPI hook_gethostbyname(const char* name) {
         return real_gethostbyname(ip_str);
     }
     // Fallback to system resolver
+    if (LeakGuardEnabled()) {
+        g_DnsBlocked++;
+        NetLog("[LeakGuard] gethostbyname: proxy DNS failed for %s, system DNS blocked", name);
+        WSASetLastError(WSAHOST_NOT_FOUND);
+        return NULL;
+    }
     NetLog("[DNS-Proxy] gethostbyname: proxy DNS failed for %s, fallback", name);
     struct hostent* ret = real_gethostbyname(name);
     if (ret) {
@@ -175,7 +214,7 @@ INT WSAAPI hook_GetAddrInfoExW(PCWSTR pName, PCWSTR pServiceName, DWORD dwNameSp
     WideCharToMultiByte(CP_UTF8, 0, pName, -1, ascii_node, sizeof(ascii_node), NULL, NULL);
     //NetLog("[DNS-HOOK] GetAddrInfoExW(%s) called, dnsMode=%s", ascii_node, g_Config.DnsMode.c_str());
 
-    if (inet_addr(ascii_node) != INADDR_NONE) {
+    if (inet_addr(ascii_node) != INADDR_NONE || IsLocalHostName(ascii_node)) {
         return real_GetAddrInfoExW(pName, pServiceName, dwNameSpace, lpNspId, pHints, ppResult,
                                    timeout, lpOverlapped, lpCompletionRoutine, lpNameHandle);
     }
@@ -211,6 +250,11 @@ INT WSAAPI hook_GetAddrInfoExW(PCWSTR pName, PCWSTR pServiceName, DWORD dwNameSp
                                    timeout, lpOverlapped, lpCompletionRoutine, lpNameHandle);
     }
     // Fallback to system resolver
+    if (LeakGuardEnabled()) {
+        g_DnsBlocked++;
+        NetLog("[LeakGuard] GetAddrInfoExW: proxy DNS failed for %s, system DNS blocked", ascii_node);
+        return WSAHOST_NOT_FOUND;
+    }
     NetLog("[DNS-Proxy] GetAddrInfoExW: proxy DNS failed for %s, fallback", ascii_node);
     INT ret = real_GetAddrInfoExW(pName, pServiceName, dwNameSpace, lpNspId, pHints, ppResult,
                                   timeout, lpOverlapped, lpCompletionRoutine, lpNameHandle);
@@ -242,7 +286,7 @@ DNS_STATUS WINAPI hook_DnsQuery_W(PCWSTR pszName, WORD wType, DWORD Options,
     WideCharToMultiByte(CP_UTF8, 0, pszName, -1, ascii_node, sizeof(ascii_node), NULL, NULL);
     //NetLog("[DNS-HOOK] DnsQuery_W(%s, type=%d) called, dnsMode=%s", ascii_node, (int)wType, g_Config.DnsMode.c_str());
 
-    if (inet_addr(ascii_node) != INADDR_NONE) {
+    if (inet_addr(ascii_node) != INADDR_NONE || IsLocalHostName(ascii_node)) {
         return real_DnsQuery_W(pszName, wType, Options, pExtra, ppQueryResults, pReserved);
     }
 
@@ -295,6 +339,11 @@ DNS_STATUS WINAPI hook_DnsQuery_W(PCWSTR pszName, WORD wType, DWORD Options,
         // If allocation failed, fall through to real query
     }
     // Fallback to system resolver
+    if (LeakGuardEnabled()) {
+        g_DnsBlocked++;
+        NetLog("[LeakGuard] DnsQuery_W: proxy DNS failed for %s, system DNS blocked", ascii_node);
+        return DNS_ERROR_RCODE_NAME_ERROR;
+    }
     NetLog("[DNS-Proxy] DnsQuery_W: proxy DNS failed for %s, fallback", ascii_node);
     DNS_STATUS ret = real_DnsQuery_W(pszName, wType, Options, pExtra, ppQueryResults, pReserved);
     if (ret == ERROR_SUCCESS && ppQueryResults && *ppQueryResults) {
@@ -322,7 +371,7 @@ DNS_STATUS WINAPI hook_DnsQuery_A(PCSTR pszName, WORD wType, DWORD Options,
 
     //NetLog("[DNS-HOOK] DnsQuery_A(%s, type=%d) called, dnsMode=%s", pszName, (int)wType, g_Config.DnsMode.c_str());
 
-    if (inet_addr(pszName) != INADDR_NONE) {
+    if (inet_addr(pszName) != INADDR_NONE || IsLocalHostName(pszName)) {
         return real_DnsQuery_A(pszName, wType, Options, pExtra, ppQueryResults, pReserved);
     }
 
@@ -371,6 +420,11 @@ DNS_STATUS WINAPI hook_DnsQuery_A(PCSTR pszName, WORD wType, DWORD Options,
         }
     }
     // Fallback
+    if (LeakGuardEnabled()) {
+        g_DnsBlocked++;
+        NetLog("[LeakGuard] DnsQuery_A: proxy DNS failed for %s, system DNS blocked", pszName);
+        return DNS_ERROR_RCODE_NAME_ERROR;
+    }
     NetLog("[DNS-Proxy] DnsQuery_A: proxy DNS failed for %s, fallback", pszName);
     DNS_STATUS ret = real_DnsQuery_A(pszName, wType, Options, pExtra, ppQueryResults, pReserved);
     if (ret == ERROR_SUCCESS && ppQueryResults && *ppQueryResults) {
@@ -399,7 +453,7 @@ DNS_STATUS WINAPI hook_DnsQueryEx(PDNS_QUERY_REQUEST pRequest, PDNS_QUERY_RESULT
     char ascii_node[1024] = { 0 };
     WideCharToMultiByte(CP_UTF8, 0, pRequest->QueryName, -1, ascii_node, sizeof(ascii_node), NULL, NULL);
 
-    if (inet_addr(ascii_node) != INADDR_NONE)
+    if (inet_addr(ascii_node) != INADDR_NONE || IsLocalHostName(ascii_node))
         return real_DnsQueryEx(pRequest, pResult, pCancelHandle);
 
     std::string domain = ascii_node;
@@ -440,6 +494,11 @@ DNS_STATUS WINAPI hook_DnsQueryEx(PDNS_QUERY_REQUEST pRequest, PDNS_QUERY_RESULT
     }
 
     // Fallback to system resolver
+    if (LeakGuardEnabled()) {
+        g_DnsBlocked++;
+        NetLog("[LeakGuard] DnsQueryEx: proxy DNS failed for %s, system DNS blocked", ascii_node);
+        return DNS_ERROR_RCODE_NAME_ERROR;
+    }
     NetLog("[DNS-Proxy] DnsQueryEx: proxy DNS failed for %s, fallback", ascii_node);
     DNS_STATUS ret = real_DnsQueryEx(pRequest, pResult, pCancelHandle);
     if (ret == ERROR_SUCCESS && pResult && pResult->pQueryRecords) {

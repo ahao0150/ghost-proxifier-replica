@@ -10,6 +10,7 @@ extern void InitSharedDnsCache();
 extern void EnvInjectFromConfig();
 extern void InstallSocketHooks();
 extern void InstallDnsHooks();
+extern void InstallProcessHooks();
 extern void NetLog(const char* format, ...);
 
 // ============================================================================
@@ -42,6 +43,8 @@ WSAIoctl_t                real_WSAIoctl = NULL;
 // SetupThreadInternal: resolve function pointers, install MinHook hooks
 // ============================================================================
 void SetupThreadInternal() {
+    // 支持 eject 后重新 GhostInit：清除上次关闭标记，否则所有 hook 会直接透传。
+    g_ShuttingDown = false;
     LoadConfigFromEnv();
     MH_Initialize();
 
@@ -107,6 +110,7 @@ void SetupThreadInternal() {
     // Install hooks by category
     InstallSocketHooks();
     InstallDnsHooks();
+    InstallProcessHooks();
 
     // Start DNS proxy thread early so g_DnsProxyPort is ready before hooks fire
     InitSharedDnsCache();
@@ -170,6 +174,9 @@ extern "C" __declspec(dllexport) void WINAPI GhostShutdown() {
     g_ShuttingDown = true;
 
     MH_DisableHook(MH_ALL_HOOKS);
+    // 让正在 hook 函数体内执行的线程先返回，避免随后关闭 socket /
+    // 卸载时踩到已释放的代码或结构。
+    for (int i = 0; i < 10; i++) Sleep(100);
     CloseAllUdpAssocs();
     SsCloseAllTcpRelays();
 
@@ -185,7 +192,7 @@ extern "C" __declspec(dllexport) void WINAPI GhostShutdown() {
 
     // Give short-lived DNS workers and the stats thread time to observe the
     // flag and return before the module is unmapped.
-    for (int i = 0; i < 30 && g_WorkerThreads.load() > 0; i++) {
+    for (int i = 0; i < 100 && g_WorkerThreads.load() > 0; i++) {
         Sleep(100);
     }
     MH_Uninitialize();

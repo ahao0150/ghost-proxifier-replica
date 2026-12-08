@@ -16,6 +16,8 @@ set(CORE_SOURCES
     core/shellcode.cpp
     core/hooks_socket.cpp
     core/hooks_dns.cpp
+    core/hooks_process.cpp
+    core/injector.cpp
     core/proxy.cpp
     core/udp.cpp
     core/ss.cpp

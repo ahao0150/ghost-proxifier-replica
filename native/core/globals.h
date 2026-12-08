@@ -145,6 +145,7 @@ struct GlobalConfig {
     bool DohBlock = true;
     bool QuicBlock = true;
     bool UdpProxy = false;           // SOCKS5 UDP associate (experimental)
+    bool LeakGuard = true;           // 代理 DNS 失败时拒绝系统解析，避免 DNS 泄漏
     std::string ConfigPath;          // INI path used for hot reload
 };
 extern GlobalConfig g_Config;
@@ -210,6 +211,14 @@ bool SsCreateTcpRelay(SOCKET appSock, const sockaddr* target, int targetLen,
                       sockaddr_storage& localAddr, int& localLen);
 SOCKET SsCreateDnsSocket(const char* dnsIp, int dnsPort);
 bool SsIsEnabledProxy(const std::string& type);
+
+// Stream API used by the hotspot gateway (which owns the socket and pumps).
+void* SsStreamOpen(SOCKET upstreamSock, const sockaddr* target, int targetLen,
+                   const std::string& domain);
+bool SsStreamWrite(void* stream, const char* data, int len);
+// >0 bytes read, -1 on EOF/error
+int SsStreamRead(void* stream, char* buf, int len);
+void SsStreamClose(void* stream);
 void SsCloseTcpRelays(SOCKET appSock);
 void SsCloseAllTcpRelays();
 bool SsUdpEncryptDatagram(const sockaddr* target, const char* payload, int len,

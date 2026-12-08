@@ -178,12 +178,20 @@ static bool IsModuleLoaded(DWORD pid, const wchar_t* needle) {
 static bool g_DllOverrideSet = false;
 static std::wstring g_DllOverride;
 
+static uintptr_t RemoteExportAddress(HANDLE hProcess, HMODULE base, const char* wanted);
+static bool ReinitLoadedModule(DWORD pid, std::string& err);
+
 static bool InjectPid(DWORD pid, std::string& err) {
     EnableDebugPrivilege();
 
-    // Idempotent: loading a DLL twice returns the existing module, but the
-    // injector should report success without a second hook setup.
+    // 模块已加载：可能是正常的幂等注入，也可能是上次 eject 停用后的残留。
+    // 远程调用 GhostInit 重新初始化（已初始化时它是 no-op）。
     if (IsModuleLoaded(pid, L"gpp_core_x64.dll")) {
+        std::string reinitErr;
+        if (!ReinitLoadedModule(pid, reinitErr)) {
+            err = "core DLL is loaded but re-initialization failed: " + reinitErr;
+            return false;
+        }
         return true;
     }
 
@@ -489,7 +497,7 @@ static bool EjectPid(DWORD pid, std::string& err) {
 
     uintptr_t shutdownFn = RemoteExportAddress(h, target, "GhostShutdown");
     if (!shutdownFn) {
-        err = "core DLL does not export GhostShutdown; reload the DLL before ejecting";
+        err = "core DLL does not export GhostShutdown";
         CloseHandle(h);
         return false;
     }
@@ -503,17 +511,60 @@ static bool EjectPid(DWORD pid, std::string& err) {
     }
     WaitForSingleObject(t1, 8000);
     CloseHandle(t1);
+    CloseHandle(h);
 
-    void* freeLibrary = (void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "FreeLibrary");
-    HANDLE t2 = CreateRemoteThread(h, NULL, 0,
-        (LPTHREAD_START_ROUTINE)freeLibrary, target, 0, NULL);
-    if (!t2) {
-        err = "CreateRemoteThread(FreeLibrary) failed";
+    // 不调用 FreeLibrary：GhostShutdown 之后仍可能有短生命周期线程/回调
+    // 处于 DLL 代码内，卸载会导致目标进程在 dll_unloaded 地址崩溃。
+    // 只停用 hook 并保留模块；下次 inject 会通过 GhostInit 重新启用。
+    return true;
+}
+
+static bool ReinitLoadedModule(DWORD pid, std::string& err) {
+    HANDLE h = OpenProcess(
+        PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_READ,
+        FALSE, pid);
+    if (!h) {
+        err = "OpenProcess failed";
+        return false;
+    }
+    HMODULE mods[1024];
+    DWORD needed = 0;
+    HMODULE base = NULL;
+    if (EnumProcessModulesEx(h, mods, sizeof(mods), &needed, LIST_MODULES_ALL)) {
+        DWORD count = needed / sizeof(HMODULE);
+        for (DWORD i = 0; i < count; i++) {
+            wchar_t name[MAX_PATH];
+            if (GetModuleFileNameExW(h, mods[i], name, MAX_PATH)) {
+                std::wstring lower(name);
+                for (auto& ch : lower) ch = towlower(ch);
+                if (lower.find(L"gpp_core_x64.dll") != std::wstring::npos) {
+                    base = mods[i];
+                    break;
+                }
+            }
+        }
+    }
+    if (!base) {
+        err = "core DLL is not loaded in target";
         CloseHandle(h);
         return false;
     }
-    WaitForSingleObject(t2, 5000);
-    CloseHandle(t2);
+    uintptr_t initFn = RemoteExportAddress(h, base, "GhostInit");
+    if (!initFn) {
+        err = "core DLL has no GhostInit export";
+        CloseHandle(h);
+        return false;
+    }
+    HANDLE t = CreateRemoteThread(h, NULL, 0,
+        (LPTHREAD_START_ROUTINE)initFn, NULL, 0, NULL);
+    if (!t) {
+        err = "CreateRemoteThread(GhostInit) failed";
+        CloseHandle(h);
+        return false;
+    }
+    WaitForSingleObject(t, 8000);
+    CloseHandle(t);
     CloseHandle(h);
     return true;
 }
@@ -619,6 +670,7 @@ static int CmdEject(DWORD pid) {
     bool ok = EjectPid(pid, err);
     WriteOut(std::string("{\"ok\":") + (ok ? "true" : "false") +
              ",\"pid\":" + std::to_string(pid) +
+             ",\"unloaded\":false" +
              ",\"error\":\"" + JsonEscape(err) + "\"}");
     return ok ? 0 : 1;
 }

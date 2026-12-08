@@ -1,0 +1,6 @@
+vmess://eyJ2IjoiMiIsInBzIjoiVk1lc3Mg6IqC54K5IiwiYWRkIjoidm0uZXhhbXBsZS5jb20iLCJwb3J0IjoiNDQzIiwiaWQiOiIxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTUiLCJhaWQiOiIwIiwibmV0Ijoid3MiLCJ0eXBlIjoibm9uZSIsImhvc3QiOiJ2bS5leGFtcGxlLmNvbSIsInBhdGgiOiIvdm0iLCJ0bHMiOiJ0bHMiLCJzbmkiOiJ2bS5leGFtcGxlLmNvbSJ9
+vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@vl.example.com:443?type=ws&security=tls&path=%2Fvl&host=cdn.example.com&sni=vl.example.com&fp=chrome#VLESS%20%E8%8A%82%E7%82%B9
+trojan://tpass@tr.example.com:443?sni=tr.example.com&allowInsecure=1#Trojan%20%E8%8A%82%E7%82%B9
+hy2://hpass@hy.example.com:8443?sni=hy.example.com&insecure=1&obfs=salamander&obfs-password=hm#HY2
+socks5://user1:pass1@127.0.0.1:1080#SOCKS5
+not-a-valid-link

@@ -279,11 +279,17 @@ bool ParseAddress(const unsigned char* buf, int len, int& off,
         if (off >= len) return false;
         int l = buf[off++];
         if (off + l + 2 > len) return false;
-        // A domain in a response is unusual for our use; leave the stored
-        // target as IPv4 any.  The relay already knows the original target.
+        std::string host((const char*)buf + off, (size_t)l);
         off += l;
+        int port = (buf[off] << 8) | buf[off + 1];
         off += 2;
-        targetLen = 0;
+        sockaddr_in* a = (sockaddr_in*)&target;
+        a->sin_family = AF_INET;
+        a->sin_port = htons((unsigned short)port);
+        if (inet_pton(AF_INET, host.c_str(), &a->sin_addr) != 1) {
+            a->sin_addr.s_addr = 0;
+        }
+        targetLen = sizeof(sockaddr_in);
     }
     else {
         return false;
@@ -415,6 +421,95 @@ bool RecvChunk(const std::shared_ptr<SsRelay>& r, std::vector<unsigned char>& ou
     if (!RecvExact(r->serverSock, payloadEnc.data(), len + 16, 60)) return false;
     if (!AeadDecrypt(r->recvCtx, r->recvNonce++, payloadEnc.data(), len + 16, out)) return false;
     g_recvBytes += out.size();
+    return true;
+}
+
+// --- Stream API used by the hotspot gateway --------------------------------
+// Unlike SsRelay, these streams do not own an app-side socket or a listening
+// port: the gateway already accepted the client and just needs the AEAD codec
+// on top of an established socket to the SS server.
+
+struct SsStream {
+    SOCKET sock = INVALID_SOCKET;
+    std::shared_ptr<SsParams> params;
+    std::vector<unsigned char> sendKey;
+    std::vector<unsigned char> recvKey;
+    AeadCtx sendCtx;
+    AeadCtx recvCtx;
+    uint64_t sendNonce = 0;
+    uint64_t recvNonce = 0;
+    bool recvInit = false;
+    std::vector<unsigned char> pending;
+    size_t pendingOff = 0;
+};
+
+bool StreamSendChunk(SsStream* st, const unsigned char* data, int len) {
+    if (len <= 0) return true;
+    if (len > 0x3FFF) len = 0x3FFF;
+    unsigned char prefix[2] = { (unsigned char)((len >> 8) & 0xFF), (unsigned char)(len & 0xFF) };
+    std::vector<unsigned char> enc;
+    if (!AeadEncrypt(st->sendCtx, st->sendNonce++, prefix, 2, enc)) return false;
+    if (!SendAll(st->sock, enc.data(), (int)enc.size())) return false;
+    if (!AeadEncrypt(st->sendCtx, st->sendNonce++, data, len, enc)) return false;
+    if (!SendAll(st->sock, enc.data(), (int)enc.size())) return false;
+    g_sentBytes += len;
+    return true;
+}
+
+bool StreamRecvChunk(SsStream* st, std::vector<unsigned char>& out) {
+    if (!st->recvInit) {
+        std::vector<unsigned char> salt(st->params->saltLen);
+        if (!RecvExact(st->sock, salt.data(), (int)salt.size(), 60)) return false;
+        if (!HkdfSha1(st->params->masterKey, salt.data(), (int)salt.size(),
+                st->recvKey, st->params->keyLen) ||
+            !AeadInit(st->params, st->recvKey, st->recvCtx)) {
+            return false;
+        }
+        st->recvInit = true;
+    }
+
+    unsigned char prefixEnc[2 + 16];
+    if (!RecvExact(st->sock, prefixEnc, sizeof(prefixEnc), 60)) return false;
+    std::vector<unsigned char> prefix;
+    if (!AeadDecrypt(st->recvCtx, st->recvNonce++, prefixEnc, sizeof(prefixEnc), prefix)) return false;
+    if (prefix.size() != 2) return false;
+    int len = (prefix[0] << 8) | prefix[1];
+    if (len < 0 || len > 0x3FFF) return false;
+    std::vector<unsigned char> payloadEnc(len + 16);
+    if (!RecvExact(st->sock, payloadEnc.data(), len + 16, 60)) return false;
+    if (!AeadDecrypt(st->recvCtx, st->recvNonce++, payloadEnc.data(), len + 16, out)) return false;
+    g_recvBytes += out.size();
+    return true;
+}
+
+bool OpenStream(SOCKET upstreamSock, const sockaddr* target, int targetLen,
+                const std::string& domain, SsStream** out) {
+    *out = nullptr;
+    std::shared_ptr<SsParams> p;
+    if (!GetParams(p)) return false;
+
+    std::unique_ptr<SsStream> st(new SsStream());
+    st->sock = upstreamSock;
+    st->params = p;
+    st->sendKey.resize(p->saltLen);
+    st->recvKey.resize(p->keyLen);
+
+    std::vector<unsigned char> salt(p->saltLen);
+    if (!RandomBytes(salt.data(), (int)salt.size()) ||
+        !SendAll(st->sock, salt.data(), (int)salt.size()) ||
+        !HkdfSha1(p->masterKey, salt.data(), (int)salt.size(), st->sendKey, p->keyLen) ||
+        !AeadInit(p, st->sendKey, st->sendCtx)) {
+        return false;
+    }
+
+    std::vector<unsigned char> header;
+    if (!AppendAddress(header, target, domain)) return false;
+    for (size_t off = 0; off < header.size(); off += 0x3FFF) {
+        int chunk = (int)std::min<size_t>(0x3FFF, header.size() - off);
+        if (!StreamSendChunk(st.get(), header.data() + off, chunk)) return false;
+    }
+
+    *out = st.release();
     return true;
 }
 
@@ -752,4 +847,52 @@ bool SsUdpDecryptDatagram(const char* packet, int len, std::vector<char>& payloa
     sourceLen = targetLen;
     payload.assign(plain.begin() + off, plain.end());
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Gateway stream API
+// ---------------------------------------------------------------------------
+
+void* SsStreamOpen(SOCKET upstreamSock, const sockaddr* target, int targetLen,
+                   const std::string& domain) {
+    (void)targetLen;
+    SsStream* s = nullptr;
+    if (!OpenStream(upstreamSock, target, targetLen, domain, &s)) return nullptr;
+    return s;
+}
+
+bool SsStreamWrite(void* stream, const char* data, int len) {
+    SsStream* st = (SsStream*)stream;
+    if (!st || len < 0) return false;
+    int off = 0;
+    while (off < len) {
+        int chunk = std::min(len - off, 0x3FFF);
+        if (!StreamSendChunk(st, (const unsigned char*)data + off, chunk)) return false;
+        off += chunk;
+    }
+    return true;
+}
+
+int SsStreamRead(void* stream, char* buf, int len) {
+    SsStream* st = (SsStream*)stream;
+    if (!st || len <= 0) return -1;
+    if (st->pendingOff >= st->pending.size()) {
+        st->pending.clear();
+        st->pendingOff = 0;
+        if (!StreamRecvChunk(st, st->pending)) return -1;
+        if (st->pending.empty()) return 0;
+    }
+    size_t avail = st->pending.size() - st->pendingOff;
+    int n = (int)std::min<size_t>(avail, (size_t)len);
+    memcpy(buf, st->pending.data() + st->pendingOff, n);
+    st->pendingOff += n;
+    return n;
+}
+
+void SsStreamClose(void* stream) {
+    SsStream* st = (SsStream*)stream;
+    if (!st) return;
+    AeadFree(st->sendCtx);
+    AeadFree(st->recvCtx);
+    delete st;
 }
